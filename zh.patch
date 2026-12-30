@@ -1,0 +1,1452 @@
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index 5b5880a..469b81e 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -197,7 +197,7 @@ add_library(CoAVolFog SHARED
+ add_dependencies(CoAVolFog vf_shaders)
+ target_include_directories(CoAVolFog PRIVATE src ${SHADER_OUT})
+ target_compile_definitions(CoAVolFog PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+-target_compile_options(CoAVolFog PRIVATE /W4 /wd4100 /arch:SSE2 /fp:fast /GS)
++target_compile_options(CoAVolFog PRIVATE /W4 /wd4100 /arch:SSE2 /fp:fast /GS /utf-8)
+ target_link_libraries(CoAVolFog PRIVATE kernel32 user32 imgui)
+ vf_version_resource(CoAVolFog CoAVolFog.dll VFT_DLL
+     "Lumenveil renderer: fog, light and water effects drawn on the game's Direct3D 9 device")
+@@ -220,6 +220,7 @@ add_executable(vfog_harness tests/harness.cpp src/belt_lantern.cpp src/cloud_noi
+ target_include_directories(vfog_harness PRIVATE src tools/lamp_extract ${SHADER_OUT})
+ add_dependencies(vfog_harness vf_test_shaders)
+ target_compile_definitions(vfog_harness PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
++target_compile_options(vfog_harness PRIVATE /utf-8)
+ target_compile_definitions(vfog_harness PRIVATE VF_VERSION_TEXT="${VF_VERSION}"
+     $<$<BOOL:${VF_SYSTEM_CLIPBOARD}>:VF_SYSTEM_CLIPBOARD>)
+ target_link_libraries(vfog_harness PRIVATE CoAVolFog user32 ole32 windowscodecs)
+diff --git a/engine/src/overlay.cpp b/engine/src/overlay.cpp
+index d739c5a..abba043 100644
+--- a/engine/src/overlay.cpp
++++ b/engine/src/overlay.cpp
+@@ -18,6 +18,7 @@
+ #include <windowsx.h>
+ 
+ #include <algorithm>
++#include <cstdio>
+ 
+ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND window, UINT msg, WPARAM wParam, LPARAM lParam);
+ 
+@@ -446,15 +447,42 @@ LRESULT CALLBACK OverlayWindowProc(HWND window, UINT msg, WPARAM wParam, LPARAM
+                             : CallWindowProcA(subclass.clientProc, window, msg, wParam, lParam);
+ }
+ 
++ImFont* AddPanelFont(ImFontAtlas* atlas)
++{
++    char windows[MAX_PATH];
++    const UINT length = GetWindowsDirectoryA(windows, MAX_PATH);
++    if (length == 0 || length >= MAX_PATH)
++        return nullptr;
++    const char* const names[] = {"msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc", "Deng.ttf"};
++    for (const char* name : names)
++    {
++        char path[MAX_PATH];
++        const int written = std::snprintf(path, sizeof(path), "%s\\Fonts\\%s", windows, name);
++        if (written <= 0 || written >= static_cast<int>(sizeof(path)))
++            continue;
++        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
++            continue;
++        ImFontConfig font;
++        font.SizePixels = kPanelFontPixels;
++        ImFont* const loaded = atlas->AddFontFromFileTTF(path, kPanelFontPixels, &font);
++        if (loaded != nullptr)
++            return loaded;
++    }
++    return nullptr;
++}
++
+ void ConfigureImGui()
+ {
+     ImGuiIO& io = ImGui::GetIO();
+     io.IniFilename = nullptr;
+     io.LogFilename = nullptr;
+     io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+-    ImFontConfig font;
+-    font.SizePixels = kPanelFontPixels;
+-    io.Fonts->AddFontDefaultVector(&font);
++    if (AddPanelFont(io.Fonts) == nullptr)
++    {
++        ImFontConfig font;
++        font.SizePixels = kPanelFontPixels;
++        io.Fonts->AddFontDefaultVector(&font);
++    }
+     g_overlay.scale = 0.0f;
+ }
+ 
+diff --git a/engine/src/region_panel.cpp b/engine/src/region_panel.cpp
+index ed3ce40..c2b9630 100644
+--- a/engine/src/region_panel.cpp
++++ b/engine/src/region_panel.cpp
+@@ -31,10 +31,10 @@ const ImVec4 kErrorColour = {1.0f, 0.4f, 0.4f, 1.0f};
+ const ImVec4 kDoneColour = {0.45f, 0.85f, 0.45f, 1.0f};
+ const ImVec4 kStartedColour = {0.95f, 0.85f, 0.4f, 1.0f};
+ 
+-const char* const kTimeChoices[] = {"Follow the clock", "Any time", "Dawn", "Day", "Dusk", "Night"};
+-const char* const kSkyChoices[] = {"Follow the weather", "Any weather", "Clear only", "Rain", "Snow", "Sand"};
+-const char* const kWeatherNames[] = {"Clear", "Rain", "Snow", "Sand"};
+-const char* const kProgressNames[] = {"todo", "started", "done"};
++const char* const kTimeChoices[] = {"跟随时钟", "任意时段", "拂晓", "白天", "黄昏", "夜晚"};
++const char* const kSkyChoices[] = {"跟随天气", "任意天气", "仅晴天", "雨", "雪", "沙尘"};
++const char* const kWeatherNames[] = {"晴", "雨", "雪", "沙尘"};
++const char* const kProgressNames[] = {"未开始", "进行中", "已完成"};
+ 
+ struct PresetTime
+ {
+@@ -75,7 +75,7 @@ std::string ZoneLabel(const RegionsRuntime& r, int zone)
+     const std::string name = r.atlas.ZoneName(zone);
+     char buf[160];
+     if (name.empty())
+-        std::snprintf(buf, sizeof(buf), "zone %d", zone);
++        std::snprintf(buf, sizeof(buf), "区域 %d", zone);
+     else
+         std::snprintf(buf, sizeof(buf), "%s (%d)", name.c_str(), zone);
+     return buf;
+@@ -86,104 +86,104 @@ void DrawHere(const RegionsRuntime& r)
+ {
+     if (!r.live.known)
+     {
+-        ImGui::TextDisabled("Waiting for the world to be drawn.");
++        ImGui::TextDisabled("等待世界绘制……");
+         return;
+     }
+     if (r.live.zone > 0)
+     {
+         const std::string area = r.live.area > 0 && r.live.area != r.live.zone ? r.atlas.AreaName(r.live.area) : "";
+-        ImGui::Text("Here: %s%s%s", ZoneLabel(r, r.live.zone).c_str(), area.empty() ? "" : ", ",
++        ImGui::Text("当前：%s%s%s", ZoneLabel(r, r.live.zone).c_str(), area.empty() ? "" : "，",
+                     area.c_str());
+     }
+     else
+-        ImGui::TextColored(kWarnColour, "The zone is unknown; only the all-zone settings apply.");
++        ImGui::TextColored(kWarnColour, "区域未知；仅全局区域设置生效。");
+     const int weather = WeatherTypeOf(r.live.weather);
+-    ImGui::Text("Game time %s, %s %.2f, map %d", ClockText(MinuteOf(r.live.dayFraction)).c_str(),
+-                WeatherTypeName(weather), r.live.weatherIntensity, r.live.map);
++    ImGui::Text("游戏时间 %s，%s %.2f，地图 %d", ClockText(MinuteOf(r.live.dayFraction)).c_str(),
++                kWeatherNames[weather], r.live.weatherIntensity, r.live.map);
+     if (r.keysInEffect > 0)
+-        ImGui::Text("Region settings change %d key%s here%s", r.keysInEffect, r.keysInEffect == 1 ? "" : "s",
+-                    r.fade < 1.0f ? " (fading in)" : "");
++        ImGui::Text("此处区域设置改动 %d 项%s%s", r.keysInEffect, r.keysInEffect == 1 ? "" : "",
++                    r.fade < 1.0f ? "（淡入中）" : "");
+     else
+-        ImGui::TextDisabled("Only the global settings (CoAVolFog.ini) apply here.");
++        ImGui::TextDisabled("此处仅全局设置（CoAVolFog.ini）生效。");
+ }
+ 
+ void DrawTime(RegionsRuntime& r)
+ {
+-    if (!ImGui::CollapsingHeader("Time of day", ImGuiTreeNodeFlags_DefaultOpen))
++    if (!ImGui::CollapsingHeader("时间", ImGuiTreeNodeFlags_DefaultOpen))
+         return;
+     ImGui::PushID("time");
+     const double now = RegionsNow();
+     if (!r.clientControls)
+-        ImGui::TextColored(kWarnColour, "The client's clock functions did not match; the time cannot be set.");
++        ImGui::TextColored(kWarnColour, "未匹配到客户端的时钟函数，无法设置时间。");
+     switch (r.clock.Mode())
+     {
+     case ClockMode::Hold:
+-        ImGui::Text("Held at %s (your client only)", ClockText(r.clock.TargetMinute(now)).c_str());
++        ImGui::Text("固定在 %s（仅本客户端）", ClockText(r.clock.TargetMinute(now)).c_str());
+         break;
+     case ClockMode::Run:
+-        ImGui::Text("Running at x%.0f real time, now %s (your client only)", r.clock.TimesRealTime(),
++        ImGui::Text("以 x%.0f 实时速度运行，当前 %s（仅本客户端）", r.clock.TimesRealTime(),
+                     ClockText(r.clock.TargetMinute(now)).c_str());
+         break;
+     default:
+-        ImGui::Text("The server's clock (x%.0f real time)", r.clock.ServerSpeed() / kRealTimeClockSpeed);
++        ImGui::Text("服务器时钟（x%.0f 实时）", r.clock.ServerSpeed() / kRealTimeClockSpeed);
+         break;
+     }
+     ImGui::BeginDisabled(!r.clientControls);
+     const std::string clock = ClockText(g_panel.minute);
+-    ImGui::SliderInt("Time", &g_panel.minute, 0, kLastMinute, clock.c_str(), ImGuiSliderFlags_AlwaysClamp);
++    ImGui::SliderInt("时间", &g_panel.minute, 0, kLastMinute, clock.c_str(), ImGuiSliderFlags_AlwaysClamp);
+     for (const PresetTime& p : kPresetTimes)
+     {
+         if (ImGui::Button(p.label))
+             g_panel.minute = p.minute;
+         ImGui::SameLine();
+     }
+-    if (ImGui::Button("Now"))
++    if (ImGui::Button("此刻"))
+         g_panel.minute = MinuteOf(r.live.dayFraction);
+-    ImGui::SetItemTooltip("Take the game time shown above");
+-    ImGui::SliderFloat("Speed", &g_panel.timesRealTime, kMinTimesRealTime, kMaxTimesRealTime, "x%.0f real time",
++    ImGui::SetItemTooltip("取上方显示的游戏时间");
++    ImGui::SliderFloat("速度", &g_panel.timesRealTime, kMinTimesRealTime, kMaxTimesRealTime, "x%.0f 实时",
+                        ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+-    ImGui::SetItemTooltip("x1 is real time, x20 the server's clock, x60 one game minute a second");
+-    if (ImGui::Button("Hold"))
++    ImGui::SetItemTooltip("x1 为实时，x20 为服务器速度，x60 即每秒一游戏分钟");
++    if (ImGui::Button("固定"))
+         r.clock.Hold(g_panel.minute, now);
+-    ImGui::SetItemTooltip("Stop the sky at the chosen time");
++    ImGui::SetItemTooltip("把天空停在所选时间");
+     ImGui::SameLine();
+-    if (ImGui::Button("Run"))
++    if (ImGui::Button("运行"))
+         r.clock.Run(g_panel.minute, g_panel.timesRealTime, now);
+-    ImGui::SetItemTooltip("Start at the chosen time and run at the chosen speed");
++    ImGui::SetItemTooltip("从所选时间开始按所选速度运行");
+     ImGui::SameLine();
+     ImGui::BeginDisabled(r.clock.Mode() == ClockMode::Server);
+-    if (ImGui::Button("Server clock"))
++    if (ImGui::Button("服务器时钟"))
+         r.clock.Release();
+     ImGui::EndDisabled();
+-    ImGui::SetItemTooltip("Go back to the server's time and speed");
++    ImGui::SetItemTooltip("恢复服务器的日照时间与速度");
+     ImGui::EndDisabled();
+     ImGui::PopID();
+ }
+ 
+ void DrawWeather(RegionsRuntime& r)
+ {
+-    if (!ImGui::CollapsingHeader("Weather", ImGuiTreeNodeFlags_DefaultOpen))
++    if (!ImGui::CollapsingHeader("天气", ImGuiTreeNodeFlags_DefaultOpen))
+         return;
+     ImGui::PushID("weather");
+     if (!r.clientControls)
+-        ImGui::TextColored(kWarnColour, "The client's weather functions did not match; the weather cannot be set.");
++        ImGui::TextColored(kWarnColour, "未匹配到客户端的天气函数，无法设置天气。");
+     if (r.weather.Mode() == WeatherMode::Forced)
+-        ImGui::Text("Forced: %s %.2f (your client only)", WeatherTypeName(r.weather.ForcedType()),
++        ImGui::Text("已强制：%s %.2f（仅本客户端）", kWeatherNames[r.weather.ForcedType()],
+                     r.weather.ForcedGrade());
+     else
+-        ImGui::Text("The server's weather");
++        ImGui::Text("服务器天气");
+     ImGui::BeginDisabled(!r.clientControls);
+-    ImGui::Combo("Weather", &g_panel.weatherType, kWeatherNames, IM_ARRAYSIZE(kWeatherNames));
++    ImGui::Combo("天气", &g_panel.weatherType, kWeatherNames, IM_ARRAYSIZE(kWeatherNames));
+     if (g_panel.weatherType != kWeatherTypeClear)
+-        ImGui::SliderFloat("Intensity", &g_panel.weatherGrade, kMinForcedWeather, 1.0f, "%.2f",
++        ImGui::SliderFloat("强度", &g_panel.weatherGrade, kMinForcedWeather, 1.0f, "%.2f",
+                            ImGuiSliderFlags_AlwaysClamp);
+-    ImGui::Checkbox("Change at once", &g_panel.instantWeather);
+-    ImGui::SetItemTooltip("Off: the weather fades in as it does when the server changes it");
+-    if (ImGui::Button("Force"))
++    ImGui::Checkbox("立即变化", &g_panel.instantWeather);
++    ImGui::SetItemTooltip("关：天气如同服务器切换时那样渐变");
++    if (ImGui::Button("强制"))
+         r.weather.Force(g_panel.weatherType, g_panel.weatherGrade, g_panel.instantWeather);
+     ImGui::SameLine();
+     ImGui::BeginDisabled(r.weather.Mode() == WeatherMode::Server);
+-    if (ImGui::Button("Server weather"))
++    if (ImGui::Button("服务器天气"))
+         r.weather.Release(g_panel.instantWeather);
+     ImGui::EndDisabled();
+     ImGui::EndDisabled();
+@@ -197,23 +197,23 @@ void DrawSlotKeys(RegionsRuntime& r, const RegionSlot& slot)
+     const auto it = r.store.Book().slots.find(slot);
+     if (it == r.store.Book().slots.end() || it->second.empty())
+     {
+-        ImGui::TextDisabled("Nothing set in this slot yet; move a slider below.");
++        ImGui::TextDisabled("该时段尚未设置任何项；拖动下方滑块即可。");
+         return;
+     }
+     int clear = -1;
+     for (const auto& kv : it->second)
+     {
+         ImGui::PushID(kv.first);
+-        if (ImGui::SmallButton("x"))
++        if (ImGui::SmallButton("×"))
+             clear = kv.first;
+-        ImGui::SetItemTooltip("Back to what applies without this slot");
++        ImGui::SetItemTooltip("恢复到不含该时段时的生效值");
+         ImGui::SameLine();
+         ImGui::Text("%s = %s", LiveSettingAt(kv.first).key, LiveSettingText(kv.first, kv.second).c_str());
+         ImGui::PopID();
+     }
+     if (clear >= 0)
+         r.store.ClearValue(slot, clear);
+-    if (ImGui::SmallButton("Clear the whole slot"))
++    if (ImGui::SmallButton("清空整个时段"))
+         r.store.ClearSlot(slot);
+ }
+ 
+@@ -221,11 +221,11 @@ void DrawSaveRow(RegionsRuntime& r)
+ {
+     const bool unsaved = r.store.HasUnsavedChanges();
+     ImGui::BeginDisabled(!unsaved);
+-    if (ImGui::Button("Save"))
++    if (ImGui::Button("保存"))
+         r.saveFailed = !r.store.Save(RegionZoneName);
+-    ImGui::SetItemTooltip("Write the region settings to CoAVolFog-regions.ini (CoAVolFog.ini is not touched)");
++    ImGui::SetItemTooltip("将区域设置写入 CoAVolFog-regions.ini（不改动 CoAVolFog.ini）");
+     ImGui::SameLine();
+-    if (ImGui::Button("Revert"))
++    if (ImGui::Button("还原"))
+     {
+         r.store.Revert();
+         r.saveFailed = false;
+@@ -233,46 +233,44 @@ void DrawSaveRow(RegionsRuntime& r)
+     ImGui::EndDisabled();
+     ImGui::SameLine();
+     if (r.saveFailed)
+-        ImGui::TextColored(kErrorColour, "Could not write CoAVolFog-regions.ini");
++        ImGui::TextColored(kErrorColour, "无法写入 CoAVolFog-regions.ini");
+     else
+-        ImGui::TextDisabled("%s", unsaved ? "Unsaved changes" : "Matches CoAVolFog-regions.ini");
++        ImGui::TextDisabled("%s", unsaved ? "有未保存的修改" : "与 CoAVolFog-regions.ini 一致");
+     if (!r.store.Problems().empty())
+-        ImGui::TextColored(kWarnColour, "%zu line(s) of CoAVolFog-regions.ini were refused; see CoAVolFog.log",
++        ImGui::TextColored(kWarnColour, "CoAVolFog-regions.ini 中有 %zu 行被拒绝；详情见 CoAVolFog.log",
+                            r.store.Problems().size());
+ }
+ 
+ void DrawRegionSettings(RegionsRuntime& r)
+ {
+-    if (!ImGui::CollapsingHeader("Settings for this region", ImGuiTreeNodeFlags_DefaultOpen))
++    if (!ImGui::CollapsingHeader("本区域设置", ImGuiTreeNodeFlags_DefaultOpen))
+         return;
+     ImGui::PushID("slot");
+     int zoneChoice = r.editZone == EditZone::Here ? 0 : 1;
+-    const std::string here = r.live.zone > 0 ? "This zone, " + ZoneLabel(r, r.live.zone) : "This zone (unknown)";
++    const std::string here = r.live.zone > 0 ? "本区域，" + ZoneLabel(r, r.live.zone) : "本区域（未知）";
+     if (ImGui::RadioButton(here.c_str(), zoneChoice == 0))
+         zoneChoice = 0;
+     ImGui::SameLine();
+-    if (ImGui::RadioButton("All zones", zoneChoice == 1))
++    if (ImGui::RadioButton("全部区域", zoneChoice == 1))
+         zoneChoice = 1;
+     r.editZone = zoneChoice == 0 ? EditZone::Here : EditZone::All;
+-    ImGui::Combo("Time", &r.editTime, kTimeChoices, IM_ARRAYSIZE(kTimeChoices));
+-    ImGui::SetItemTooltip("Follow the clock edits the dawn, day, dusk or night slot that applies most right now");
+-    ImGui::Combo("Weather", &r.editSky, kSkyChoices, IM_ARRAYSIZE(kSkyChoices));
+-    ImGui::SetItemTooltip("Follow the weather edits the settings for any weather while it is clear, and the rain, "
+-                          "snow or sand settings while that falls");
++    ImGui::Combo("时间", &r.editTime, kTimeChoices, IM_ARRAYSIZE(kTimeChoices));
++    ImGui::SetItemTooltip("\"跟随时钟\"会编辑当前最适用的拂晓、白天、黄昏或夜晚时段");
++    ImGui::Combo("天气", &r.editSky, kSkyChoices, IM_ARRAYSIZE(kSkyChoices));
++    ImGui::SetItemTooltip("\"跟随天气\"在晴天时编辑任意天气的设置，在雨、雪或沙尘时编辑对应天气的设置");
+     const RegionSlot slot = EditedSlot(r);
+     if (r.editZone == EditZone::Here && r.live.zone <= 0)
+-        ImGui::TextColored(kWarnColour, "The zone is unknown here; edits go to all zones.");
++        ImGui::TextColored(kWarnColour, "此处区域未知；修改将作用于全部区域。");
+     if (!EditableSlot(slot))
+     {
+-        ImGui::TextColored(kWarnColour, "For all zones at any time in any weather, use the CoAVolFog window "
+-                                        "(Ctrl+F7); pick a time or a weather here.");
++        ImGui::TextColored(kWarnColour, "要设置全部区域、任意时段、任意天气，请使用 CoAVolFog 窗口（Ctrl+F7）；在此处选择时段或天气。");
+         DrawSaveRow(r);
+         ImGui::PopID();
+         return;
+     }
+-    ImGui::Text("Editing [%s]%s", RegionSlotName(slot).c_str(), r.store.SlotUnsaved(slot) ? ", unsaved" : "");
+-    ImGui::Checkbox("Show this slot now", &r.preview);
+-    ImGui::SetItemTooltip("Draw the edited slot's settings at full strength whatever the hour or weather");
++    ImGui::Text("正在编辑 [%s]%s", RegionSlotName(slot).c_str(), r.store.SlotUnsaved(slot) ? "，未保存" : "");
++    ImGui::Checkbox("立即预览该时段", &r.preview);
++    ImGui::SetItemTooltip("无论当前时辰或天气如何，都以全强度应用正在编辑的时段设置");
+     DrawSlotKeys(r, slot);
+     DrawSaveRow(r);
+     ImGui::Separator();
+@@ -281,7 +279,7 @@ void DrawRegionSettings(RegionsRuntime& r)
+     if (DrawLookSettings(edited))
+         StoreLookEdits(r.store, slot, shown, edited, g_panel.globalOnlyKey);
+     if (!g_panel.globalOnlyKey.empty())
+-        ImGui::TextColored(kWarnColour, "%s is the same in every region; change it in the CoAVolFog window (Ctrl+F7).",
++        ImGui::TextColored(kWarnColour, "%s 在所有区域都相同，请在 CoAVolFog 窗口（Ctrl+F7）中修改。",
+                            g_panel.globalOnlyKey.c_str());
+     ImGui::PopID();
+ }
+@@ -329,7 +327,7 @@ void DrawZoneRow(RegionsRuntime& r, int zone)
+     ImGui::SameLine();
+     const ZoneProgress progress = r.store.Progress(zone);
+     const std::string label = ZoneLabel(r, zone) + (ZoneHasSettings(r.store.Book(), zone) ? " *" : "") +
+-                              (zone == r.live.zone ? "  (here)" : "");
++                              (zone == r.live.zone ? "  （当前）" : "");
+     if (progress == ZoneProgress::Done)
+         ImGui::TextColored(kDoneColour, "%s", label.c_str());
+     else if (progress == ZoneProgress::Started)
+@@ -341,13 +339,13 @@ void DrawZoneRow(RegionsRuntime& r, int zone)
+ 
+ void DrawChecklist(RegionsRuntime& r)
+ {
+-    if (!ImGui::CollapsingHeader("Checklist", ImGuiTreeNodeFlags_DefaultOpen))
++    if (!ImGui::CollapsingHeader("区域清单", ImGuiTreeNodeFlags_DefaultOpen))
+         return;
+     ImGui::PushID("checklist");
+-    ImGui::TextDisabled("* = has region settings. Status changes are saved at once.");
++    ImGui::TextDisabled("* = 已有区域设置。状态改动会立即保存。");
+     if (r.atlas.Empty())
+     {
+-        ImGui::TextColored(kWarnColour, "No CoAVolFog-zones.txt next to the DLL; listing the zones you have set.");
++        ImGui::TextColored(kWarnColour, "DLL 旁没有 CoAVolFog-zones.txt；此处只列出你已设置过的区域。");
+         for (int zone : ZonesWithoutAtlas(r.store.Book(), r.live.zone))
+             DrawZoneRow(r, zone);
+         ImGui::PopID();
+@@ -357,7 +355,7 @@ void DrawChecklist(RegionsRuntime& r)
+     {
+         const ChecklistCount count = CountChecklist(r.atlas, continent, r.store.Book());
+         char title[128];
+-        std::snprintf(title, sizeof(title), "%s: %d of %d done, %d started###%d", ContinentName(continent),
++        std::snprintf(title, sizeof(title), "%s：已完成 %d/%d，进行中 %d###%d", ContinentName(continent),
+                       count.done, count.total, count.started, continent);
+         const std::vector<int> zones = r.atlas.ZonesOn(continent);
+         const bool here = std::find(zones.begin(), zones.end(), r.live.zone) != zones.end();
+@@ -380,7 +378,7 @@ void DrawRegionPanel(bool& open)
+     ImGui::SetNextWindowPos(ImVec2(kPanelLeftInLines * line, kPanelTopInLines * line), ImGuiCond_FirstUseEver);
+     ImGui::SetNextWindowSize(ImVec2(kPanelWidthInLines * line, kPanelHeightShare * display.y),
+                              ImGuiCond_FirstUseEver);
+-    if (!ImGui::Begin("CoAVolFog regions", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNavInputs))
++    if (!ImGui::Begin("CoAVolFog 区域", &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNavInputs))
+     {
+         ImGui::End();
+         return;
+@@ -391,7 +389,7 @@ void DrawRegionPanel(bool& open)
+     DrawRegionSettings(r);
+     DrawChecklist(r);
+     ImGui::Separator();
+-    ImGui::TextDisabled("%s opens and closes this window.", HotkeyName(GlobalConfig().Global().regionKey).c_str());
++    ImGui::TextDisabled("按 %s 开关本窗口。", HotkeyName(GlobalConfig().Global().regionKey).c_str());
+     ImGui::End();
+ }
+ 
+diff --git a/engine/src/region_zones.cpp b/engine/src/region_zones.cpp
+index 05a791e..c6bb1e2 100644
+--- a/engine/src/region_zones.cpp
++++ b/engine/src/region_zones.cpp
+@@ -58,15 +58,15 @@ const char* ContinentName(int continent)
+     switch (continent)
+     {
+     case kEasternKingdoms:
+-        return "Eastern Kingdoms";
++        return "东部王国";
+     case kKalimdor:
+-        return "Kalimdor";
++        return "卡利姆多";
+     case kOutland:
+-        return "Outland";
++        return "外域";
+     case kNorthrend:
+-        return "Northrend";
++        return "诺森德";
+     default:
+-        return "Elsewhere";
++        return "其他地区";
+     }
+ }
+ 
+diff --git a/engine/src/relief_classes.h b/engine/src/relief_classes.h
+index 2a4cab3..2508bb5 100644
+--- a/engine/src/relief_classes.h
++++ b/engine/src/relief_classes.h
+@@ -51,26 +51,26 @@ constexpr float kMaxShare = 3.0f;
+ constexpr float kShareStep = 0.05f;
+ 
+ inline constexpr Info kInfo[kCount] = {
+-    {"", "no relief", 0.0f, Group::None, ""},
+-    {"ReliefRoads", "roads", 1.0f, Group::Ground,
+-     "Roads, paving, cobbles and paved floors, outdoors and in buildings"},
+-    {"ReliefRock", "rock", 1.0f, Group::Ground, "Rock, cliffs, gravel, boulders and caves"},
+-    {"ReliefDirt", "dirt", 0.6f, Group::Ground, "Dirt, mud, soil, ash, and ground of no other type"},
+-    {"ReliefSand", "sand", 0.3f, Group::Ground, "Sand, dunes and beaches"},
+-    {"ReliefSnow", "snow", 0.3f, Group::Ground, "Snow and ice"},
+-    {"ReliefGrass", "grass", 0.4f, Group::Ground, "Grass, moss, fallen leaves and crops on the ground"},
+-    {"ReliefWalls", "walls", 0.7f, Group::Buildings,
+-     "Walls of stone, brick and plaster, trim, pillars, ceilings and window frames"},
+-    {"ReliefRoofs", "roofs", 0.7f, Group::Buildings, "Roofs: shingles, tiles and thatch"},
+-    {"ReliefWood", "wood", 0.5f, Group::Buildings,
+-     "Planks, beams, wooden walls and floors, fences, crates and barrels"},
+-    {"ReliefMetal", "metal", 0.3f, Group::Buildings, "Metal and iron, chains, pipes and machines"},
+-    {"ReliefBark", "bark", 0.6f, Group::Nature, "Tree trunks, branches, roots and logs"},
+-    {"ReliefLeaves", "leaves", 0.2f, Group::Nature, "Leaves, bushes, plants and flowers on models"},
+-    {"ReliefCreatures", "creatures", 0.15f, Group::Living, "Creatures: fur, hide and scales"},
+-    {"ReliefCharacters", "characters", 0.1f, Group::Living, "Characters and the armour they wear on their body"},
+-    {"ReliefArmour", "armour", 0.1f, Group::Living, "Helmets, shoulders, weapons and shields"},
+-    {"ReliefProps", "props", 0.4f, Group::Other, "Props: cloth, banners, lamps, signs and everything else"},
++    {"", "无浮雕", 0.0f, Group::None, ""},
++    {"ReliefRoads", "道路", 1.0f, Group::Ground,
++     "道路、铺装、鹅卵石与铺砌地面，室内外均有"},
++    {"ReliefRock", "岩石", 1.0f, Group::Ground, "岩石、悬崖、砾石、巨石与洞穴"},
++    {"ReliefDirt", "泥土", 0.6f, Group::Ground, "泥土、淤泥、土壤、灰烬及其他未分类地面"},
++    {"ReliefSand", "沙地", 0.3f, Group::Ground, "沙地、沙丘与海滩"},
++    {"ReliefSnow", "积雪", 0.3f, Group::Ground, "积雪与冰面"},
++    {"ReliefGrass", "草地", 0.4f, Group::Ground, "草地、苔藓、落叶与地面的作物"},
++    {"ReliefWalls", "墙壁", 0.7f, Group::Buildings,
++     "石、砖与灰泥墙面，以及饰线、柱子、天花板和窗框"},
++    {"ReliefRoofs", "屋顶", 0.7f, Group::Buildings, "屋顶：木瓦、瓦片与茅草"},
++    {"ReliefWood", "木材", 0.5f, Group::Buildings,
++     "木板、横梁、木墙与木地板、栅栏、木箱与木桶"},
++    {"ReliefMetal", "金属", 0.3f, Group::Buildings, "金属与铁、锁链、管道与机械"},
++    {"ReliefBark", "树皮", 0.6f, Group::Nature, "树干、树枝、树根与原木"},
++    {"ReliefLeaves", "树叶", 0.2f, Group::Nature, "模型上的树叶、灌木、植物与花朵"},
++    {"ReliefCreatures", "生物", 0.15f, Group::Living, "生物：毛皮、皮革与鳞片"},
++    {"ReliefCharacters", "角色", 0.1f, Group::Living, "角色及其身上穿戴的护甲"},
++    {"ReliefArmour", "护甲", 0.1f, Group::Living, "头盔、护肩、武器与盾牌"},
++    {"ReliefProps", "道具", 0.4f, Group::Other, "道具：布料、旗帜、灯具、招牌及其他一切"},
+ };
+ 
+ inline bool Valid(uint8_t id)
+@@ -85,7 +85,7 @@ inline float DefaultShare(uint8_t id)
+ 
+ inline const char* Name(uint8_t id)
+ {
+-    return Valid(id) ? kInfo[id].name : "unknown";
++    return Valid(id) ? kInfo[id].name : "未知";
+ }
+ 
+ inline uint8_t FromName(const char* name)
+diff --git a/engine/src/settings_panel.cpp b/engine/src/settings_panel.cpp
+index d85b1b1..38530d8 100644
+--- a/engine/src/settings_panel.cpp
++++ b/engine/src/settings_panel.cpp
+@@ -18,20 +18,20 @@ const ImVec4 kDrawnColour = {0.45f, 0.85f, 0.45f, 1.0f};
+ const ImVec4 kSkippedColour = {0.95f, 0.75f, 0.35f, 1.0f};
+ const ImVec4 kErrorColour = {1.0f, 0.4f, 0.4f, 1.0f};
+ 
+-const char* const kQualityNames[] = {"Low: quarter resolution, 16 steps", "Medium: half resolution, 24 steps",
+-                                     "High: half resolution, 32 steps"};
+-const char* const kDebugViewNames[] = {"Off",
+-                                       "Fog radiance",
+-                                       "Transmittance",
+-                                       "Linear depth",
+-                                       "Surface shadows",
+-                                       "Lamp halos",
+-                                       "Lamp light on surfaces",
+-                                       "Client shadow maps (receiver matrices)",
+-                                       "Client shadow maps (caster matrices)"};
+-const char* const kLogLevelNames[] = {"Errors", "Info", "Debug"};
+-const char* const kLanternModeNames[] = {"Off", "In the dark", "Always"};
+-const char* const kBankModeNames[] = {"Off: even layers", "Everywhere, all day", "Valleys and water at dawn and dusk"};
++const char* const kQualityNames[] = {"低：四分之一分辨率，16 步", "中：二分之一分辨率，24 步",
++                                     "高：二分之一分辨率，32 步"};
++const char* const kDebugViewNames[] = {"关闭",
++                                       "雾辐射",
++                                       "透射率",
++                                       "线性深度",
++                                       "地表阴影",
++                                       "灯具光晕",
++                                       "表面灯具光照",
++                                       "客户端阴影贴图（接收矩阵）",
++                                       "客户端阴影贴图（投射矩阵）"};
++const char* const kLogLevelNames[] = {"仅错误", "信息", "调试"};
++const char* const kLanternModeNames[] = {"关闭", "仅在暗处", "始终开启"};
++const char* const kBankModeNames[] = {"关闭：均匀雾层", "全天各处", "晨昏时山谷与水面"};
+ 
+ template <int N>
+ bool Choice(const char* label, int& value, int first, const char* const (&names)[N], const char* help)
+@@ -106,19 +106,19 @@ bool Toggle(const char* label, int& value, const char* help)
+ void DrawStatus(const FogFrameStatus& status)
+ {
+     if (status.drawn)
+-        ImGui::TextColored(kDrawnColour, "Fog: Drawing");
++        ImGui::TextColored(kDrawnColour, "雾：绘制中");
+     else
+-        ImGui::TextColored(kSkippedColour, "Fog: Not drawing (%s)", status.reason);
++        ImGui::TextColored(kSkippedColour, "雾：未绘制（%s）", status.reason);
+ }
+ 
+ bool DrawQuality(Config& c)
+ {
+-    const Section section("Quality", ImGuiTreeNodeFlags_DefaultOpen);
++    const Section section("质量", ImGuiTreeNodeFlags_DefaultOpen);
+     if (!section)
+         return false;
+-    bool changed = Choice("Quality", c.quality, 1, kQualityNames, "Resolution and ray-march steps of the fog pass");
+-    changed |= Slider("Temporal filter", c.temporal, 0.0f, 0.97f, "%.2f",
+-                      "History weight of the temporal filter, 0 = off");
++    bool changed = Choice("质量", c.quality, 1, kQualityNames, "雾通道的分辨率与光线步进次数");
++    changed |= Slider("时域滤波", c.temporal, 0.0f, 0.97f, "%.2f",
++                      "时域滤波的历史权重，0 = 关闭");
+     return changed;
+ }
+ 
+@@ -128,184 +128,141 @@ bool DrawZoneDensity(Config& c)
+     const int zone = climate.ZoneId();
+     if (zone <= 0)
+     {
+-        ImGui::TextDisabled("Density in this zone: zone not known yet");
++        ImGui::TextDisabled("本区域密度：区域尚未确认");
+         return false;
+     }
+     float factor = ZoneFactorOf(c.zoneDensity, zone);
+     char label[64];
+-    std::snprintf(label, sizeof(label), "Density in zone %d##zoneDensity", zone);
++    std::snprintf(label, sizeof(label), "区域 %d 密度##zoneDensity", zone);
+     if (!Slider(label, factor, kMinZoneFactor, kMaxZoneFactor, "%.2f",
+-                "This zone's own multiplier of Density, kept for this zone only (ZoneDensity). At the factor of * "
+-                "in ZoneDensity (1 without one) the zone is taken off the list. A zone change fades over 4 seconds"))
++                "仅对当前区域生效的 密度 倍率（ZoneDensity）。设为 ZoneDensity 中 * 的值（未设置时即 1）会将该区域移出列表。区域切换时过渡 4 秒"))
+         return false;
+     return SetZoneFactor(c.zoneDensity, zone, factor);
+ }
+ 
+ bool DrawDensity(Config& c)
+ {
+-    const Section section("Density", ImGuiTreeNodeFlags_DefaultOpen);
++    const Section section("密度", ImGuiTreeNodeFlags_DefaultOpen);
+     if (!section)
+         return false;
+-    bool changed = Multiplier("Density", c.density, "Global density multiplier");
++    bool changed = Multiplier("密度", c.density, "全局密度倍率");
+     changed |= DrawZoneDensity(c);
+-    changed |= Slider("Fog ceiling", c.fogCeiling, 0.0f, kMaxFogCeiling, "%.0f yd",
+-                      "While you fly or stand well above the ground, the fog keeps to this many yards over the ground "
+-                      "(fading over half as much again), so it lies in valleys and among the trees and the air above "
+-                      "it is clear; the sunlit air still shows the shafts. It comes in as the camera rises from 1.5 to "
+-                      "3 times this height over the ground under it, so nothing changes on foot. 0 = off");
+-    changed |= Multiplier("Haze", c.haze, "Distance haze where no Classic data exists");
+-    changed |= Multiplier("Ground fog", c.groundFog, "Low ground mist where no Classic data exists");
+-    changed |= Multiplier("Distance fog", c.farFog, "The distance fog that replaces the stock fog");
+-    changed |= Slider("Fog follows the view", c.farFogStretch, 0.0f, 1.0f, "%.2f",
+-                      "1: with the view distance lifted past the client's cap, the distance fog reaches as much "
+-                      "further as the view does, so land past the zone's fog end is not drawn as a flat fog-coloured "
+-                      "shape. 0: the fog ends at the zone's fog distance in yards");
+-    changed |= Slider("Aerial perspective", c.aerialPerspective, 0.0f, 1.0f, "%.2f",
+-                      "1: distant land fades into the zone's own fog colour, the sky at the horizon, and the sun "
+-                      "brightens the haze only around itself. 0: the haze is lit by the sun from every side, which "
+-                      "turns distant mountains pale");
+-    changed |= Toggle("Replace the stock fog", c.stockFog,
+-                      "On: the volumetric distance fog replaces the client's linear fog. Off: keep the stock fog");
+-    changed |= Toggle("Classic fog layers", c.dataMode,
+-                      "Use the Classic client's fog layers where its lights cover the map. Off: derived layers "
+-                      "everywhere");
+-    changed |= Slider("Fog range", c.maxDistance, 200.0f, 5000.0f, "%.0f yd",
+-                      "How far sky rays are integrated and the scale of the Classic distance curves");
++    changed |= Slider("雾顶高度", c.fogCeiling, 0.0f, kMaxFogCeiling, "%.0f yd",
++                      "当你飞行或站在离地较高处时，雾最多只保留在地面上方这么多码（之后在再高一倍的高度内淡出），因此雾会聚在山谷与树林之间，上方空气依然清澈；被阳光照亮的空气仍会显示光柱。镜头升高到离地 1.5 至 3 倍该高度时逐步生效，所以步行时毫无变化。0 = 关闭");
++    changed |= Multiplier("薄雾", c.haze, "无 Classic 数据处的距离薄雾");
++    changed |= Multiplier("地面雾", c.groundFog, "无 Classic 数据处的低洼地雾");
++    changed |= Multiplier("距离雾", c.farFog, "取代原有雾效的距离雾");
++    changed |= Slider("雾随视距延伸", c.farFogStretch, 0.0f, 1.0f, "%.2f",
++                      "1：当视距被提升超出客户端上限时，距离雾也随之延伸到与视野相同的距离，使超出区域雾终点的地面不再呈现为一片平坦的雾色。0：雾止于该区域以码为单位的雾距离");
++    changed |= Slider("空气透视", c.aerialPerspective, 0.0f, 1.0f, "%.2f",
++                      "1：远处地面渐隐为该区域自身的雾色与地平线处的天空色，太阳只在自身周围照亮薄雾。0：薄雾从各个方向被阳光照亮，远山会发白");
++    changed |= Toggle("替换原版雾效", c.stockFog,
++                      "开：体积距离雾替换客户端的线性雾。关：保留原版雾效");
++    changed |= Toggle("Classic 雾层", c.dataMode,
++                      "在 Classic 客户端光照覆盖的地图范围内使用其雾层。关：全部使用推算雾层");
++    changed |= Slider("雾范围", c.maxDistance, 200.0f, 5000.0f, "%.0f yd",
++                      "天空光线积分的最远距离，也是 Classic 距离曲线的缩放基准");
+     return changed;
+ }
+ 
+ bool DrawLight(Config& c)
+ {
+-    const Section section("Light", ImGuiTreeNodeFlags_DefaultOpen);
++    const Section section("光照", ImGuiTreeNodeFlags_DefaultOpen);
+     if (!section)
+         return false;
+-    bool changed = Multiplier("Sun scatter", c.sunScatter, "In-scattered sun or moon light: the halo and the shafts");
+-    changed |= Multiplier("Ambient", c.ambient, "Ambient fog brightness");
+-    changed |= Multiplier("Exposure", c.exposure, "Brightness of the layers used where no Classic data exists");
+-    changed |= Multiplier("Classic exposure", c.classicExposure, "Brightness of the Classic layers, 1 = as authored");
+-    changed |= Toggle("Linear light", c.colorSpace,
+-                      "Scatter and blend in linear light like the modern client, with a soft highlight roll-off. "
+-                      "Off: gamma");
+-    changed |= Toggle("Light shafts", c.lightShafts,
+-                      "Shadowed in-scattering: light shafts through trees, buildings and terrain");
+-    changed |= Toggle("Terrain shadows", c.terrainShadows,
+-                      "Mountains and buildings around you keep the sun and moon out of the fog in their shadow, "
+-                      "whether or not they are on screen");
+-    changed |= Slider("Surface shadows", c.surfaceShadows, 0.0f, 1.0f, "%.2f",
+-                      "Shadows of mountains and buildings on the ground, walls and characters, from the same height "
+-                      "map, whether or not the mountain is on screen. 1 = the sun's whole share of the light is taken "
+-                      "away, 0 = off");
+-    changed |= Slider("Low sun light", c.lowSunLight, 0.0f, 2.0f, "%.2f",
+-                      "While the sun is low, slopes and walls facing it, where it reaches, get a warm lift in its "
+-                      "colour, so the light lands on the far mountains at dawn and dusk. 1 = 35% brighter, 0 = off");
+-    changed |= Slider("God rays", c.godRays, 0.0f, 4.0f, "%.2f",
+-                      "Radial rays from the bright sky around the sun, 0 = off");
+-    changed |= Toggle("Glow compensation", c.glowCompensation,
+-                      "Pre-compensate the fog for the client's full-screen glow, which otherwise bleaches bright fog "
+-                      "around the sun to white");
++    bool changed = Multiplier("太阳散射", c.sunScatter, "太阳或月亮的内散射光：光晕与光柱");
++    changed |= Multiplier("环境光", c.ambient, "环境雾亮度");
++    changed |= Multiplier("曝光", c.exposure, "无 Classic 数据处所用雾层的亮度");
++    changed |= Multiplier("Classic 曝光", c.classicExposure, "Classic 雾层亮度，1 = 原始设定");
++    changed |= Toggle("线性光", c.colorSpace,
++                      "如现代客户端一样在线性光空间散射与混合，并带柔和的高光过渡。关：伽马空间");
++    changed |= Toggle("光柱", c.lightShafts,
++                      "带阴影的内散射：穿过树木、建筑和地形形成的光柱");
++    changed |= Toggle("地形阴影", c.terrainShadows,
++                      "周围的山体与建筑在其阴影范围内挡住日月对雾的照射，无论是否在屏幕内");
++    changed |= Slider("地表阴影", c.surfaceShadows, 0.0f, 1.0f, "%.2f",
++                      "山体与建筑投在地面、墙壁与角色上的阴影，源自同一高度图，无论山体是否在屏幕内。1 = 完全遮去太阳的那份光，0 = 关闭");
++    changed |= Slider("低角度阳光", c.lowSunLight, 0.0f, 2.0f, "%.2f",
++                      "太阳较低时，朝向太阳的坡面与墙壁在被照到的范围内会按阳光颜色获得暖色提亮，让光和晨昏时落在远山上。1 = 提亮 35%，0 = 关闭");
++    changed |= Slider("丁达尔光", c.godRays, 0.0f, 4.0f, "%.2f",
++                      "从太阳周围明亮天空发出的放射状光线，0 = 关闭");
++    changed |= Toggle("泛光补偿", c.glowCompensation,
++                      "预先抵消客户端全屏泛光对雾的影响，否则太阳周围的亮雾会被洗成白色");
+     return changed;
+ }
+ 
+ bool DrawColour(Config& c)
+ {
+-    const Section section("Colour");
++    const Section section("色彩");
+     if (!section)
+         return false;
+-    bool changed = Slider("Light saturation", c.lightSaturation, 0.0f, kMaxLightSaturation, "%.2f",
+-                          "Colour of the sun's or moon's light in the fog, the shafts and the haze, at the same "
+-                          "brightness: 1 = the client's, 0 = white. The sky-lit part of the fog keeps its colour");
+-    changed |= Slider("Haze saturation", c.hazeSaturation, 0.0f, kMaxSaturation, "%.2f",
+-                      "Colour of the sky-lit part of the fog and the haze, the zone's fog colour, at the same "
+-                      "brightness: 1 = the client's, 0 = grey, 2 = twice as strong");
+-    changed |= Slider("Saturation", c.saturation, 0.0f, kMaxSaturation, "%.2f",
+-                      "Colour of the whole picture at the same brightness: 1 = unchanged, 0 = grey (needs Linear "
+-                      "light)");
+-    changed |= Slider("Sky saturation", c.skySaturation, 0.0f, kMaxSaturation, "%.2f",
+-                      "Colour of the sky alone, on top of Saturation: 1 = as the rest of the picture, 0 = grey");
+-    changed |= Slider("Temperature", c.temperature, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
+-                      "White balance of the whole picture at the same brightness: above 0 warmer (amber), below 0 "
+-                      "cooler (blue); 1 = red twice blue (needs Linear light)");
+-    changed |= Slider("Tint", c.tint, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
+-                      "White balance of the whole picture at the same brightness: above 0 toward magenta, below 0 "
+-                      "toward green (needs Linear light)");
+-    changed |= Slider("Sky temperature", c.skyTemperature, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
+-                      "Temperature of the sky alone, on top of Temperature: 0 = as the rest of the picture");
+-    changed |= Slider("Sky tint", c.skyTint, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
+-                      "Tint of the sky alone, on top of Tint: 0 = as the rest of the picture");
+-    changed |= Slider("Light balance", c.lightBalance, 0.0f, kMaxLightBalance, "%.2f",
+-                      "White balance of the land and everything on it against the client's sun and ambient light: "
+-                      "0 = the client's colour, 1 = a neutral light at the same brightness, 2 = past it. Not the sky, "
+-                      "not indoors (needs Linear light)");
+-    changed |= Slider("Land brightness", c.landBrightness, kMinLandBrightness, kMaxLandBrightness, "%.2f",
+-                      "Brightness of the land and everything on it, not the sky: 1 = the client's (needs Linear "
+-                      "light)");
+-    changed |= Slider("Sky brightness", c.skyBrightness, kMinSkyBrightness, kMaxSkyBrightness, "%.2f",
+-                      "Brightness of the sky alone, in linear light: 1 = the client's, 2 = twice as bright (needs "
+-                      "Linear light)",
++    bool changed = Slider("光饱和度", c.lightSaturation, 0.0f, kMaxLightSaturation, "%.2f",
++                          "雾、光柱与薄雾中日月光的颜色（保持亮度不变）：1 = 客户端原色，0 = 白色。雾中被天空照亮的部分保持原有颜色");
++    changed |= Slider("薄雾饱和度", c.hazeSaturation, 0.0f, kMaxSaturation, "%.2f",
++                      "雾与薄雾中被天空照亮部分（即区域雾色）的颜色（保持亮度不变）：1 = 客户端原色，0 = 灰色，2 = 两倍强度");
++    changed |= Slider("饱和度", c.saturation, 0.0f, kMaxSaturation, "%.2f",
++                      "整个画面的颜色（保持亮度不变）：1 = 不变，0 = 灰色（需要\"线性光\"）");
++    changed |= Slider("天空饱和度", c.skySaturation, 0.0f, kMaxSaturation, "%.2f",
++                      "仅天空的颜色，叠加在 饱和度 之上：1 = 与画面其余部分一致，0 = 灰色");
++    changed |= Slider("色温", c.temperature, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
++                      "整个画面的白平衡（保持亮度不变）：大于 0 偏暖（琥珀），小于 0 偏冷（蓝）；1 = 红色为蓝色的两倍（需要\"线性光\"）");
++    changed |= Slider("色调", c.tint, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
++                      "整个画面的白平衡（保持亮度不变）：大于 0 偏洋红，小于 0 偏绿（需要\"线性光\"）");
++    changed |= Slider("天空色温", c.skyTemperature, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
++                      "仅天空的色温，叠加在 色温 之上：0 = 与画面其余部分一致");
++    changed |= Slider("天空色调", c.skyTint, -kMaxWhiteBalance, kMaxWhiteBalance, "%.2f",
++                      "仅天空的色调，叠加在 色调 之上：0 = 与画面其余部分一致");
++    changed |= Slider("光线平衡", c.lightBalance, 0.0f, kMaxLightBalance, "%.2f",
++                      "地面及其上一切相对客户端日月与环境光的白平衡：0 = 客户端原色，1 = 同亮度的中性光，2 = 超过中性。不影响天空与室内（需要\"线性光\"）");
++    changed |= Slider("地面亮度", c.landBrightness, kMinLandBrightness, kMaxLandBrightness, "%.2f",
++                      "地面及其上一切（不含天空）的亮度：1 = 客户端原值（需要\"线性光\"）");
++    changed |= Slider("天空亮度", c.skyBrightness, kMinSkyBrightness, kMaxSkyBrightness, "%.2f",
++                      "仅天空在线性光下的亮度：1 = 客户端原值，2 = 两倍亮度（需要\"线性光\"）",
+                       ImGuiSliderFlags_Logarithmic);
+-    changed |= Slider("Sky haze", c.skyHaze, 0.0f, 1.0f, "%.2f",
+-                      "Share of the clear sky behind a haze in the horizon's colour, as rain covers it with "
+-                      "Overcast sky: 0 = the client's sky, 1 = all haze");
+-    changed |= Slider("Sun in the haze", c.skyHazeGlow, 0.0f, kMaxSkyHazeGlow, "%.2f",
+-                      "Brightness of the sun's disc and its halo in the sky haze, in the sun's colour");
+-    changed |= Slider("Haze overhead", c.skyHazeZenith, kMinSkyHazeZenith, 1.0f, "%.2f",
+-                      "Brightness of the sky haze straight overhead against the horizon, in linear light: 1 = even, "
+-                      "0.1 = a bright band at the horizon under a dark sky",
++    changed |= Slider("天空薄雾", c.skyHaze, 0.0f, 1.0f, "%.2f",
++                      "晴空被地平线颜色的薄雾遮盖的比例，如同雨天被阴天覆盖：0 = 客户端天空，1 = 全是薄雾");
++    changed |= Slider("薄雾中的太阳", c.skyHazeGlow, 0.0f, kMaxSkyHazeGlow, "%.2f",
++                      "天空薄雾中日轮及其光晕的亮度，按太阳颜色");
++    changed |= Slider("头顶薄雾", c.skyHazeZenith, kMinSkyHazeZenith, 1.0f, "%.2f",
++                      "正上方天空薄雾相对地平线的亮度（线性光）：1 = 均匀，0.1 = 暗天空下地平线处一道亮带",
+                       ImGuiSliderFlags_Logarithmic);
+-    changed |= Slider("Sun takes the sky's colour", c.skyHazeGlowGrade, 0.0f, 1.0f, "%.2f",
+-                      "How much of the sky's own colour, brightness and saturation the sun's glow in the haze takes: "
+-                      "1 = all of it, 0 = it keeps the sun's colour under a sky turned cool or grey");
+-    changed |= Slider("Haze takes the sky's colour", c.hazeFromSky, 0.0f, 1.0f, "%.2f",
+-                      "How far the haze's sky-lit light in front of the land takes the colour of the sky at the "
+-                      "horizon, as drawn: 1 = all the way (a bright sky gives bright distant hills, a dark one dark "
+-                      "ones), 0 = the haze's own colour. The sky and the sun's light in the haze are unchanged");
+-    changed |= Slider("Haze against the sky", c.hazeSkyLevel, kMinHazeSkyLevel, kMaxHazeSkyLevel, "%.2f",
+-                      "The brightness of that haze against the sky at the horizon, as displayed: 0.85 = a bit darker, "
+-                      "1 = as bright. Land seen through the haze keeps some of its own light, so snow can still "
+-                      "stand out brighter than the sky");
++    changed |= Slider("太阳融入天空颜色", c.skyHazeGlowGrade, 0.0f, 1.0f, "%.2f",
++                      "薄雾中太阳的光辉在多大程度上采用天空自身的颜色、亮度与饱和度：1 = 完全采用，0 = 即使天空转冷或变灰仍保持太阳本色");
++    changed |= Slider("薄雾融入天空颜色", c.hazeFromSky, 0.0f, 1.0f, "%.2f",
++                      "地面之前、被天空照亮的薄雾在多大程度上采用地平线处天空的颜色（按实际绘制）：1 = 完全采用（天空亮则远山亮，天空暗则远山暗），0 = 薄雾自身颜色。天空本身及薄雾中的阳光不变");
++    changed |= Slider("薄雾对天空的亮度", c.hazeSkyLevel, kMinHazeSkyLevel, kMaxHazeSkyLevel, "%.2f",
++                      "该薄雾相对地平线天空的显示亮度：0.85 = 稍暗，1 = 一样亮。透过薄雾看到的地面仍保留部分自身亮度，因此积雪仍可比天空更亮");
+     return changed;
+ }
+ 
+ bool DrawShafts(Config& c)
+ {
+-    const Section section("Sun and moon shafts", ImGuiTreeNodeFlags_DefaultOpen);
++    const Section section("日月光束", ImGuiTreeNodeFlags_DefaultOpen);
+     if (!section)
+         return false;
+     ImGui::BeginDisabled(!c.lightShafts);
+-    bool changed = Slider("Shafts", c.shafts, 0.0f, 4.0f, "%.2f",
+-                          "Extra sunlight scattered in the fog and the air wherever the sun reaches, traced through "
+-                          "trees, buildings and terrain whether or not the sun is on screen. 0 = only the fog's own "
+-                          "shadowed light");
+-    changed |= Slider("Focus", c.shaftFocus, 0.0f, 0.95f, "%.2f",
+-                      "0 = shafts as bright from every side; higher = brighter looking toward the sun, fainter "
+-                      "looking away");
+-    changed |= Slider("Low sun", c.lowSunShafts, 0.0f, 3.0f, "%.2f",
+-                      "Stronger shafts while the sun is low: 1 = twice as strong at dawn and dusk, fading out by "
+-                      "30 degrees up; 0 = the same all day");
+-    changed |= Slider("Sun glare", c.shaftGlare, kMinShaftGlare, kMaxShaftGlare, "%.2f",
+-                      "How bright the shafts' light grows before it grows only slowly: lower keeps the glow around a "
+-                      "low sun small while beams through trees and gaps keep their strength; 4 = almost no limit",
++    bool changed = Slider("光束", c.shafts, 0.0f, 4.0f, "%.2f",
++                          "太阳照到之处额外散射在雾与空气中的阳光，会穿过树木、建筑和地形形成光柱，无论太阳是否在屏幕内。0 = 仅雾自身的阴影散射光");
++    changed |= Slider("聚焦", c.shaftFocus, 0.0f, 0.95f, "%.2f",
++                      "0 = 各个方向的光束亮度相同；越高则朝太阳看更亮、背向太阳更暗");
++    changed |= Slider("低角度太阳", c.lowSunShafts, 0.0f, 3.0f, "%.2f",
++                      "太阳较低时光束更强：1 = 晨昏时强度加倍，仰角升到 30 度时淡出消失；0 = 全天相同");
++    changed |= Slider("太阳眩光", c.shaftGlare, kMinShaftGlare, kMaxShaftGlare, "%.2f",
++                      "光束亮度在增长变缓之前能达到多亮：越低则低角度太阳周围的光晕越小，而穿过树隙的光柱仍保持强度；4 = 几乎无上限",
+                       ImGuiSliderFlags_Logarithmic);
+-    changed |= Slider("Moon shafts", c.moonShafts, 0.0f, 8.0f, "%.2f",
+-                      "The same beams from the moon at night. Moonlight is dim and the moon stands "
+-                      "high, so they need more strength than the sun's. 0 = only the fog's own shadowed light");
+-    changed |= Slider("Moon focus", c.moonShaftFocus, 0.0f, 0.95f, "%.2f",
+-                      "Focus of the moon's shafts. The moon stands high, so a low focus keeps them visible when "
+-                      "looking level");
+-    changed |= Multiplier("Clear air", c.shaftHaze, "Air lit by the shafts, so they show where the fog is thin");
+-    changed |= Slider("Range", c.shaftRange, 30.0f, 600.0f, "%.0f yd", "How far from the camera shafts are traced");
+-    changed |= Toggle("Remember what was seen", c.shaftMemory,
+-                      "Trees and buildings shade the shafts from a shadow map, seen from the sun, of everything "
+-                      "the camera has seen so far. It stays fixed in the world, so turning the camera does not "
+-                      "change the shafts, and gaps between leaves stay open. Off = only what is on screen, with a "
+-                      "guess past its edges");
++    changed |= Slider("月光束", c.moonShafts, 0.0f, 8.0f, "%.2f",
++                      "夜晚来自月亮的同类光束。月光黯淡且月亮位置高，所以需要比太阳更大的强度。0 = 仅雾自身的阴影散射光");
++    changed |= Slider("月光聚焦", c.moonShaftFocus, 0.0f, 0.95f, "%.2f",
++                      "月光束的聚焦程度。月亮位置高，较低的聚焦能让平视时仍可见");
++    changed |= Multiplier("清澈空气", c.shaftHaze, "被光束照亮的空气，使光柱在雾薄处也能显现");
++    changed |= Slider("范围", c.shaftRange, 30.0f, 600.0f, "%.0f yd", "光束从镜头开始追踪的最远距离");
++    changed |= Toggle("记住已见画面", c.shaftMemory,
++                      "树木与建筑对光束的遮挡来自一张从太阳方向拍摄的阴影图，涵盖镜头到目前为止见过的所有景物。它固定在世界中，因此转动镜头不会改变光束，树叶间的缝隙也能保持透光。关 = 仅依据屏幕内景物，并在边缘外做推测");
+     ImGui::BeginDisabled(c.shaftMemory);
+-    changed |= Slider("Length", c.shaftLength, 10.0f, 300.0f, "%.0f yd",
+-                      "How far toward the sun each point looks for trees and buildings that shade it (only "
+-                      "without the memory, which looks all the way)");
+-    changed |= Slider("Occluder depth", c.shaftDepth, 0.1f, 4.0f, "%.2f",
+-                      "How deep trees and buildings are taken to be behind their visible face, per yard of their "
+-                      "distance (only without the memory)");
++    changed |= Slider("长度", c.shaftLength, 10.0f, 300.0f, "%.0f yd",
++                      "每个采样点朝太阳方向搜寻遮挡它的树木与建筑的距离（仅在未开启\"记住已见画面\"时有效，开启后全程搜寻）");
++    changed |= Slider("遮挡深度", c.shaftDepth, 0.1f, 4.0f, "%.2f",
++                      "树木与建筑在其可见表面之后被假定的厚度，按距离每码计（仅在未开启\"记住已见画面\"时有效）");
+     ImGui::EndDisabled();
+     ImGui::EndDisabled();
+     return changed;
+@@ -313,66 +270,57 @@ bool DrawShafts(Config& c)
+ 
+ bool DrawDriftAndMist(Config& c)
+ {
+-    const Section section("Drift and mist");
++    const Section section("漂移与薄雾");
+     if (!section)
+         return false;
+-    bool changed = Slider("Drift", c.drift, 0.0f, 2.0f, "%.2f",
+-                          "How patchy the fog is. The patches drift with the wind and the shafts brighten in the "
+-                          "thick ones. 0 = even fog, as before");
+-    changed |= Slider("Patch size", c.driftSize, 10.0f, 300.0f, "%.0f yd", "Size of the drifting fog patches");
+-    changed |= Slider("Smoke", c.driftDetail, 0.0f, 1.0f, "%.2f",
+-                      "Share of fine, wispy smoke in the drift, a tenth of the patch size and smaller. 0 = only the "
+-                      "large patches");
+-    changed |= Slider("Swirl", c.driftSwirl, 0.0f, 3.0f, "%.2f",
+-                      "How far the large patches twist and stretch the smoke. 0 = straight wisps");
+-    changed |= Choice("Fog banks", c.banks, kBanksOff, kBankModeNames,
+-                      "Gathers the fog into separate banks, as big as the patches, that lie on the ground, fill "
+-                      "valleys and leave clear air between them, instead of even layers at your own height");
++    bool changed = Slider("漂移", c.drift, 0.0f, 2.0f, "%.2f",
++                          "雾的浓淡不均程度。雾团随风漂移，较浓处光柱更亮。0 = 均匀雾，如以往");
++    changed |= Slider("雾团大小", c.driftSize, 10.0f, 300.0f, "%.0f yd", "漂移雾团的尺寸");
++    changed |= Slider("烟雾", c.driftDetail, 0.0f, 1.0f, "%.2f",
++                      "漂移中细碎丝状烟气的比例，尺寸为雾团的十分之一及更小。0 = 仅大雾团");
++    changed |= Slider("卷曲", c.driftSwirl, 0.0f, 3.0f, "%.2f",
++                      "大雾团对烟气的扭曲与拉伸程度。0 = 笔直的丝缕");
++    changed |= Choice("雾堤", c.banks, kBanksOff, kBankModeNames,
++                      "把雾聚成一块块与雾团同大的独立雾堤，贴着地面、填满山谷，彼此之间空气清澈，不再是在你所在高度均匀铺开的雾层");
+     ImGui::BeginDisabled(c.banks == kBanksOff);
+-    changed |= Slider("Bank cover", c.bankCover, 0.0f, 1.0f, "%.2f",
+-                      "Share of the ground under a fog bank; the banks are denser where they are fewer, so the fog "
+-                      "as a whole keeps its amount. 1 = one even blanket");
+-    changed |= Slider("Bank height", c.bankHeight, kMinBankHeight, kMaxBankHeight, "%.0f yd",
+-                      "How high the banks reach above the ground under them");
+-    changed |= Slider("Valleys", c.bankPool, 0.0f, 3.0f, "%.2f",
+-                      "How much the fog gathers in valleys and over lakes and leaves ridges and hilltops clear. 0 = "
+-                      "the same on every slope");
+-    changed |= Slider("Bank shade", c.bankShadow, 0.0f, 3.0f, "%.2f",
+-                      "How much a bank shades its own inside from the sun or moon, so it has a lit side and a dark "
+-                      "one");
++    changed |= Slider("雾堤覆盖", c.bankCover, 0.0f, 1.0f, "%.2f",
++                      "雾堤覆盖地面的比例；雾堤越少则越浓，所以雾的总量保持不变。1 = 一整片均匀雾毯");
++    changed |= Slider("雾堤高度", c.bankHeight, kMinBankHeight, kMaxBankHeight, "%.0f yd",
++                      "雾堤高出其下方地面的高度");
++    changed |= Slider("山谷聚集", c.bankPool, 0.0f, 3.0f, "%.2f",
++                      "雾在山谷与湖面聚集、同时让山脊和山顶保持清澈的程度。0 = 各个坡面相同");
++    changed |= Slider("雾堤自阴影", c.bankShadow, 0.0f, 3.0f, "%.2f",
++                      "雾堤内部被日月遮蔽的程度，使其有受光面与背光面");
+     ImGui::EndDisabled();
+-    changed |= Slider("Wind", c.windSpeed, 0.0f, 10.0f, "%.1f yd/s", "Drift speed in clear weather");
+-    changed |= Slider("Storm wind", c.stormWind, 0.0f, 20.0f, "%.1f yd/s",
+-                      "Drift speed in full rain, snow or sandstorm; weaker weather lies in between");
+-    changed |= Slider("Wind direction", c.windDirection, 0.0f, 360.0f, "%.0f deg",
+-                      "Where the wind blows to: 0 north, 90 east, 180 south, 270 west");
+-    changed |= Slider("Morning mist", c.morningMist, 0.0f, 8.0f, "%.2f",
+-                      "Extra fog in low ground at dawn (full 05:00 to 07:30, gone by 10:00). 2 = three times the "
+-                      "fog near the ground; zones with little fog of their own get up to eight times more");
+-    changed |= Slider("Mist height", c.mistHeight, 2.0f, 60.0f, "%.0f yd",
+-                      "How far above your ground level the morning mist reaches");
+-    changed |= Slider("Evening haze", c.eveningHaze, 0.0f, 2.0f, "%.2f",
+-                      "Extra fog everywhere in the evening (full 20:00 to 22:00, gone by midnight)");
++    changed |= Slider("风速", c.windSpeed, 0.0f, 10.0f, "%.1f yd/s", "晴天时的漂移速度");
++    changed |= Slider("暴风风速", c.stormWind, 0.0f, 20.0f, "%.1f yd/s",
++                      "暴雨、暴雪或沙尘暴最强时的漂移速度；较弱天气介于两者之间");
++    changed |= Slider("风向", c.windDirection, 0.0f, 360.0f, "%.0f deg",
++                      "风吹向的方向：0 北，90 东，180 南，270 西");
++    changed |= Slider("晨雾", c.morningMist, 0.0f, 8.0f, "%.2f",
++                      "黎明时低洼处的额外雾量（05:00 至 07:30 最浓，10:00 前散尽）。2 = 近地面雾量为三倍；本底雾少的区域最多可增至八倍");
++    changed |= Slider("晨雾高度", c.mistHeight, 2.0f, 60.0f, "%.0f yd",
++                      "晨雾高出你所在地面多少码");
++    changed |= Slider("傍晚薄霭", c.eveningHaze, 0.0f, 2.0f, "%.2f",
++                      "傍晚时各处增加的雾量（20:00 至 22:00 最浓，午夜前散尽）");
+     return changed;
+ }
+ 
+ bool DrawWeather(Config& c)
+ {
+-    const Section section("Weather");
++    const Section section("天气");
+     if (!section)
+         return false;
+-    bool changed = Slider("Weather fog", c.weatherFog, 0.0f, 4.0f, "%.2f",
+-                          "Extra fog in full rain, snow or sandstorm. 1 = twice the fog");
+-    changed |= Slider("Weather shafts", c.weatherShafts, 0.0f, 1.0f, "%.2f",
+-                      "Share of the shafts left in full weather, as clouds hide the sun");
+-    changed |= Slider("Weather tint", c.weatherTint, 0.0f, 1.0f, "%.2f",
+-                      "Fog turns grey in rain, white in snow and sandy in a sandstorm");
+-    changed |= Slider("Weather sky", c.weatherSky, 0.0f, 1.0f, "%.2f",
+-                      "The sky and its clouds turn the colour of the weather's fog, overcast. 1 = 85% in full "
+-                      "weather");
+-    changed |= Slider("Rain in front", c.rainInFront, 0.0f, 1.0f, "%.2f",
+-                      "Rain, snow and sand stay in front of the fog and the overcast sky, as near as they fall: "
+-                      "1 = fogged as if 25 yd away, 0 = as if as far as what is behind them");
++    bool changed = Slider("天气雾", c.weatherFog, 0.0f, 4.0f, "%.2f",
++                          "暴雨、暴雪或沙尘暴最强时的额外雾量。1 = 雾量翻倍");
++    changed |= Slider("天气光束", c.weatherShafts, 0.0f, 1.0f, "%.2f",
++                      "云层遮住太阳时，最强天气下光束的保留比例");
++    changed |= Slider("天气染色", c.weatherTint, 0.0f, 1.0f, "%.2f",
++                      "雨中雾转灰，雪中转白，沙尘暴中带沙色");
++    changed |= Slider("天气天空", c.weatherSky, 0.0f, 1.0f, "%.2f",
++                      "天空及其云层转为天气雾的颜色并呈阴天。1 = 最强天气时 85%");
++    changed |= Slider("雨雪居前", c.rainInFront, 0.0f, 1.0f, "%.2f",
++                      "雨、雪、沙位于雾与阴天天空之前，按它们落下的远近计算：1 = 雾化效果如同在 25 码外，0 = 如同与其后方景物一样远");
+     return changed;
+ }
+ 
+@@ -382,23 +330,23 @@ bool DrawZoneKind(Config& c)
+     const int zone = climate.ZoneId();
+     if (zone <= 0)
+     {
+-        ImGui::TextDisabled("Zone: not known yet");
++        ImGui::TextDisabled("区域：尚未确认");
+         return false;
+     }
+     const bool dry = ZoneListIncludes(c.dryZones, zone);
+     const bool green = !dry && ZoneListIncludes(c.greenZones, zone);
+     const ZoneClimateWeights now = climate.Weights();
+-    ImGui::Text("Zone %d (dry %.2f, green %.2f)", zone, now.dry, now.green);
++    ImGui::Text("区域 %d（干旱 %.2f，绿地 %.2f）", zone, now.dry, now.green);
+     int kind = dry ? 1 : green ? 2 : 0;
+     const int before = kind;
+-    ImGui::RadioButton("Neither", &kind, 0);
+-    ImGui::SetItemTooltip("This zone keeps the plain distance fog: no dust or humid haze, no cloud shadows");
++    ImGui::RadioButton("都不是", &kind, 0);
++    ImGui::SetItemTooltip("该区域保持普通距离雾：没有沙尘或湿润薄雾，也没有云影");
+     ImGui::SameLine();
+-    ImGui::RadioButton("Dry", &kind, 1);
+-    ImGui::SetItemTooltip("This zone counts as dry: warm dust haze, scattered clouds (DryZones)");
++    ImGui::RadioButton("干旱", &kind, 1);
++    ImGui::SetItemTooltip("该区域视为干旱地带：暖色沙尘薄雾、稀疏云朵（DryZones）");
+     ImGui::SameLine();
+-    ImGui::RadioButton("Green", &kind, 2);
+-    ImGui::SetItemTooltip("This zone counts as green open land: humid haze, more clouds (GreenZones)");
++    ImGui::RadioButton("绿地", &kind, 2);
++    ImGui::SetItemTooltip("该区域视为绿地原野：湿润薄雾、更多云朵（GreenZones）");
+     if (kind == before)
+         return false;
+     ZoneListRemove(c.dryZones, zone);
+@@ -412,116 +360,84 @@ bool DrawZoneKind(Config& c)
+ 
+ bool DrawOpenLand(Config& c)
+ {
+-    const Section section("Open land");
++    const Section section("开阔原野");
+     if (!section)
+         return false;
+     bool changed = DrawZoneKind(c);
+-    changed |= Slider("Dust haze", c.dustHaze, 0.0f, 3.0f, "%.2f",
+-                      "Warm, sunlit dust in the air of dry zones, thickest in the afternoon and in wind. 0 = off");
+-    changed |= Slider("Humid haze", c.humidHaze, 0.0f, 3.0f, "%.2f",
+-                      "A soft, cool haze over green open land, thickest in the morning. 0 = off");
+-    changed |= Slider("Horizon fog", c.horizonFog, 0.0f, 1.0f, "%.2f",
+-                      "In dry and green zones, far land fades gradually into the colour of the sky at the horizon. "
+-                      "0 = the zone's own distance fog");
+-    changed |= Slider("Cloud shadows", c.cloudShadows, 0.0f, 1.0f, "%.2f",
+-                      "Shadows of clouds drifting with the wind over dry and green zones, on the ground and in the "
+-                      "haze; with a low sun they give beams between the clouds. 1 = a cloud takes the sun's whole "
+-                      "share of the light away, 0 = off");
+-    changed |= Slider("Cloud cover", c.cloudCover, 0.0f, 2.0f, "%.2f",
+-                      "How much of the sky the clouds cover: 1 = about a quarter in dry zones and nearly half in "
+-                      "green ones, at most 90%");
+-    changed |= Slider("Cloud size", c.cloudSize, 100.0f, 2000.0f, "%.0f yd", "How wide one cloud is, in yards");
++    changed |= Slider("沙尘薄雾", c.dustHaze, 0.0f, 3.0f, "%.2f",
++                      "干旱地带空气中温暖、被阳光照亮的浮尘，午后与起风时最浓。0 = 关闭");
++    changed |= Slider("湿润薄雾", c.humidHaze, 0.0f, 3.0f, "%.2f",
++                      "绿地原野上方柔和凉爽的薄雾，清晨最浓。0 = 关闭");
++    changed |= Slider("地平线雾", c.horizonFog, 0.0f, 1.0f, "%.2f",
++                      "在干旱与绿地地带，远处地面逐渐隐入地平线处天空的颜色。0 = 区域自身的距离雾");
++    changed |= Slider("云影", c.cloudShadows, 0.0f, 1.0f, "%.2f",
++                      "随风飘过干旱与绿地地带的云投在地面与薄雾中的影子；太阳较低时会在云间形成光柱。1 = 云遮去太阳的全部光量，0 = 关闭");
++    changed |= Slider("云量", c.cloudCover, 0.0f, 2.0f, "%.2f",
++                      "云遮蔽天空的比例：1 = 干旱地带约四分之一、绿地地带近一半，最高 90%");
++    changed |= Slider("云团大小", c.cloudSize, 100.0f, 2000.0f, "%.0f yd", "单朵云的宽度（码）");
+     return changed;
+ }
+ 
+ bool DrawNight(Config& c)
+ {
+-    const Section section("Dusk and night");
++    const Section section("黄昏与夜晚");
+     if (!section)
+         return false;
+-    bool changed = Slider("Twilight", c.twilight, 0.0f, 2.0f, "%.2f",
+-                          "Blue tint of the fog around sunset and sunrise, while the sun is just below the horizon "
+-                          "and the moon is not up");
+-    changed |= Toggle("Skybox moons", c.skyboxMoons,
+-                      "Draw the moons the HD skyboxes paint on their sky. Off = only the game's own moon shows, the "
+-                      "one the moonlight, the moon shafts and the glitter on the water come from");
+-    changed |= Slider("Sun and moon over the sky", c.sunAndMoon, 0.0f, 1.0f, "%.2f",
+-                      "The game's own sun and moon drawn over the sky last, so an HD skybox or the sky haze cannot "
+-                      "hide them; land in front still does. 1 = as the client draws them, dimmer in thick fog and "
+-                      "rain; 0 = left to the client, under the skybox and the haze");
+-    changed |= Slider("Light glow", c.lightGlow, 0.0f, 8.0f, "%.2f",
+-                      "Lamps, windows and fires glow into the fog at night; the thicker the fog, the larger the "
+-                      "halo. 0 = off");
+-    changed |= Slider("Glow threshold", c.glowThreshold, 0.2f, 0.95f, "%.2f",
+-                      "How bright a pixel must be to glow; lower = more things glow");
+-    changed |= Slider("Lamp halos", c.lampFog, 0.0f, 4.0f, "%.2f",
+-                      "Torches, candles, braziers and lanterns placed in the world glow in the air, more in rain, "
+-                      "snow or sand; by day the By day share of it; none in the ghost world. Needs lampdata.bin. "
+-                      "0 = off");
+-    changed |= Count("Lamps", c.lampCount, 0, kMaxLampCount,
+-                     "How many lamps in view glow and light things, brightest first. Lamps reach 800 yd and fade from "
+-                     "650 yd; while halos or far lights show, up to 64 more lamps beyond 80 yd glow without lighting "
+-                     "things");
+-    changed |= Slider("Flicker", c.lampFlicker, 0.0f, 2.0f, "%.2f",
+-                      "How much flames flicker; lanterns behind glass stay steady. 0 = steady");
+-    changed |= Slider("Fires", c.fireStrength, 0.0f, 2.0f, "%.2f",
+-                      "Strength of open fires (braziers, bonfires, campfires and hearths), their light and halos, "
+-                      "against the other lamps. 1 = as the other lamps");
+-    changed |= Slider("Far lights", c.farLights, 0.0f, 4.0f, "%.2f",
+-                      "At night the lamps of towns and camps from 60 yd out show as small points of light, even "
+-                      "where their halos are too faint to see, so a town across a valley isn't dark. Hidden lamps "
+-                      "show none. 0 = off");
+-    changed |= Slider("Indoors", c.lampIndoors, 0.0f, 2.0f, "%.2f",
+-                      "Strength of lamps inside rooms (inns, houses, halls), and of every lamp while you stand "
+-                      "indoors, their light and halos. 1 = as outdoors");
+-    changed |= Slider("Lamp light", c.lampLight, 0.0f, 4.0f, "%.2f",
+-                      "The same lamps light the ground, walls, plants and characters around them in their own "
+-                      "colour, falling off like the game's own lights; by day too, most in shade; none in the "
+-                      "ghost world. 0 = off");
+-    changed |= Slider("By day", c.lampDayLight, 0.0f, 1.0f, "%.2f",
+-                      "Share of the lamps' light and halos by day, when the sun outshines them. 0 = none by "
+-                      "day, 1 = as at night");
+-    changed |= Slider("Window light", c.windowLight, 0.0f, 4.0f, "%.2f",
+-                      "Lit windows cast their light onto the street, walls and characters in front of them, up to "
+-                      "8 windows at a time; none by day and none in the ghost world. 0 = off");
+-    changed |= Slider("Spell light", c.effectLight, 0.0f, 4.0f, "%.2f",
+-                      "Glowing spells, projectiles, enchants and other bright effects on screen light the ground, "
+-                      "walls and characters around them in their own colour, up to 6 at a time; the placed lamps' "
+-                      "own flames are left to the lamps. In rain or snow only coloured glows count. By day the "
+-                      "lamps' By day share; none in the ghost world. 0 = off");
+-    changed |= Slider("Loot sparkle", c.corpseLight, 0.0f, 2.0f, "%.2f",
+-                      "Corpses you can loot give a small golden twinkle of light, the nearest 4 within 40 yd, from "
+-                      "the client's own list of what is lootable. By day the lamps' By day share; none in the ghost "
+-                      "world. 0 = off");
+-    changed |= Slider("Lamp shadows", c.lampShadows, 0.0f, 1.0f, "%.2f",
+-                      "Things on screen between a lamp and a surface block its light. 0 = no lamp shadows");
+-    changed |= Slider("Carried light shadows", c.carriedShadows, 0.0f, 1.0f, "%.2f",
+-                      "How much of the lamp shadows the lights that move with things keep: spells, projectiles, "
+-                      "enchants, the loot sparkle and the belt lantern. 0 = they cast no shadows, so no character's "
+-                      "shadow swings around with them; placed lamps keep theirs");
+-    changed |= Slider("Night darkness", c.nightDarkness, 0.0f, 0.9f, "%.2f",
+-                      "Darkens the moonlit scene at night outdoors, but not flames, lit windows, lit interiors or "
+-                      "what the lamps light, and not while you are indoors. 0 = the game's own night");
++    bool changed = Slider("暮光", c.twilight, 0.0f, 2.0f, "%.2f",
++                          "日落与日出前后、太阳刚落到地平线下而月亮尚未升起时，雾的蓝色调");
++    changed |= Toggle("天空盒月亮", c.skyboxMoons,
++                      "绘制高清天空盒画在天空上的月亮。关 = 只显示游戏自带的月亮，即月光、月光束与水面波光所依据的那个");
++    changed |= Slider("日月绘制在天空之上", c.sunAndMoon, 0.0f, 1.0f, "%.2f",
++                      "游戏自带的太阳与月亮最后绘制在天空之上，使高清天空盒或天空薄雾无法遮住它们；前方地形仍可遮挡。1 = 与客户端绘制方式一致，浓雾与雨天变暗；0 = 交由客户端处理，位于天空盒与薄雾之下");
++    changed |= Slider("光源辉光", c.lightGlow, 0.0f, 8.0f, "%.2f",
++                      "夜晚灯具、窗户与火光向雾中发出的辉光；雾越浓光晕越大。0 = 关闭");
++    changed |= Slider("辉光阈值", c.glowThreshold, 0.2f, 0.95f, "%.2f",
++                      "像素要多亮才会发光；越低发光的东西越多");
++    changed |= Slider("灯具光晕", c.lampFog, 0.0f, 4.0f, "%.2f",
++                      "火把、蜡烛、火盆与安放在世界中的提灯会向空气中发光，雨、雪、沙尘中更强；白天按 白天占比 折算；灵魂世界不生效。需要 lampdata.bin。0 = 关闭");
++    changed |= Count("灯具数量", c.lampCount, 0, kMaxLampCount,
++                     "视野内发光并照亮周围物体的灯具数量，从最亮的算起。灯具最远照到 800 码、从 650 码起淡出；当光晕或远处灯火开启时，80 码以外最多另有 64 盏灯只发光而不照明");
++    changed |= Slider("闪烁", c.lampFlicker, 0.0f, 2.0f, "%.2f",
++                      "火焰摇曳的程度；玻璃罩里的提灯保持稳定。0 = 不闪");
++    changed |= Slider("火焰强度", c.fireStrength, 0.0f, 2.0f, "%.2f",
++                      "露天火焰（火盆、篝火、营火与壁炉）及其光照与光晕相对其他灯具的强度。1 = 与其他灯具相同");
++    changed |= Slider("远处灯火", c.farLights, 0.0f, 4.0f, "%.2f",
++                      "夜晚城镇与营地的灯火从 60 码外显示为细小光点，即使其光晕淡到看不见，山谷对面的城镇因此不会一片漆黑。被遮挡的灯不显示。0 = 关闭");
++    changed |= Slider("室内", c.lampIndoors, 0.0f, 2.0f, "%.2f",
++                      "房间内（旅店、房屋、大厅）灯具以及你身处室内时所有灯具的光照与光晕强度。1 = 与室外相同");
++    changed |= Slider("灯具照明", c.lampLight, 0.0f, 4.0f, "%.2f",
++                      "这些灯具以自身颜色照亮周围的地面、墙壁、植物与角色，衰减方式与游戏自带光源相同；白天同样生效，阴影处最明显；灵魂世界不生效。0 = 关闭");
++    changed |= Slider("白天占比", c.lampDayLight, 0.0f, 1.0f, "%.2f",
++                      "白天阳光盖过灯光时，灯具光照与光晕的保留比例。0 = 白天不生效，1 = 与夜晚相同");
++    changed |= Slider("窗户灯光", c.windowLight, 0.0f, 4.0f, "%.2f",
++                      "亮着的窗户把灯光投向前方的街道、墙壁与角色，同时最多 8 扇；白天不生效，灵魂世界不生效。0 = 关闭");
++    changed |= Slider("法术光", c.effectLight, 0.0f, 4.0f, "%.2f",
++                      "屏幕上发光的法术、投掷物、附魔等明亮特效以自身颜色照亮周围的地面、墙壁与角色，同时最多 6 个；场景中已放置灯具自身的火焰归灯具处理。雨雪天只有带颜色的光才算。白天按\"白天占比\"，灵魂世界不生效。0 = 关闭");
++    changed |= Slider("可拾取微光", c.corpseLight, 0.0f, 2.0f, "%.2f",
++                      "可拾取的尸体散发细小金色微光，取 40 码内最近的 4 具，数据来自客户端自身的可拾取列表。白天按\"白天占比\"，灵魂世界不生效。0 = 关闭");
++    changed |= Slider("灯具阴影", c.lampShadows, 0.0f, 1.0f, "%.2f",
++                      "屏幕内位于灯具与表面之间的物体会挡住其光照。0 = 没有灯具阴影");
++    changed |= Slider("随身光源阴影", c.carriedShadows, 0.0f, 1.0f, "%.2f",
++                      "随物体移动的光源（法术、投掷物、附魔、可拾取微光与腰带提灯）保留多少灯具阴影。0 = 它们不投射阴影，因此角色的影子不会随它们摆动；放置的灯具照旧投影");
++    changed |= Slider("夜晚变暗", c.nightDarkness, 0.0f, 0.9f, "%.2f",
++                      "让夜晚室外的月光场景变暗，但不影响火焰、亮窗、亮灯的室内或被灯具照亮的物体，身处室内时也不生效。0 = 游戏原本的夜晚");
+     return changed;
+ }
+ 
+ bool DrawLantern(Config& c)
+ {
+-    const Section section("Belt lantern");
++    const Section section("腰带提灯");
+     if (!section)
+         return false;
+-    bool changed = Choice("Lantern", c.lanternMode, kLanternOff, kLanternModeNames,
+-                          "A lantern at your belt lights the ground, walls, plants and characters around you, and "
+-                          "what stands in its light casts shadows. In the dark it lights by itself at night and "
+-                          "indoors (caves, dungeons, buildings) and goes out by day; never while swimming or as a "
+-                          "ghost");
+-    changed |= Slider("Lantern light", c.lanternLight, 0.0f, 4.0f, "%.2f",
+-                      "How brightly the lantern lights things around you. 0 = no lantern");
+-    changed |= Slider("Lantern halo", c.lanternHalo, 0.0f, 2.0f, "%.2f",
+-                      "How strongly the lantern glows in the fog around it, on top of Lamp halos. 0 = no glow");
+-    changed |= Slider("Swing", c.lanternSwing, 0.0f, 2.0f, "%.2f",
+-                      "How much the lantern swings on its hook as you walk, run, turn and stop. 0 = it hangs still");
+-    ImGui::TextDisabled("%s switches it on or off and saves that.", HotkeyName(c.lanternKey).c_str());
++    bool changed = Choice("提灯", c.lanternMode, kLanternOff, kLanternModeNames,
++                          "腰带上的提灯会照亮周围的地面、墙壁、植物与角色，处在其光照中的物体也会投影。设置为 仅在暗处 时，夜晚与室内（洞穴、地下城、建筑内）自动点亮，白天熄灭；游泳或处于灵魂状态时从不点亮");
++    changed |= Slider("提灯照明", c.lanternLight, 0.0f, 4.0f, "%.2f",
++                      "提灯照亮周围物体的强度。0 = 不提灯");
++    changed |= Slider("提灯辉光", c.lanternHalo, 0.0f, 2.0f, "%.2f",
++                      "提灯在周围雾中发光的强度，叠加在 灯具光晕 之上。0 = 不发光");
++    changed |= Slider("摆动", c.lanternSwing, 0.0f, 2.0f, "%.2f",
++                      "提灯随行走、奔跑、转身与停步在挂钩上摆动的幅度。0 = 静止悬挂");
++    ImGui::TextDisabled("%s 可切换开关并自动保存。", HotkeyName(c.lanternKey).c_str());
+     return changed;
+ }
+ 
+@@ -532,11 +448,11 @@ struct ReliefTypeGroup
+ };
+ 
+ constexpr ReliefTypeGroup kReliefTypeGroups[] = {
+-    {reliefclass::Group::Ground, "Ground"},
+-    {reliefclass::Group::Buildings, "Buildings"},
+-    {reliefclass::Group::Nature, "Nature"},
+-    {reliefclass::Group::Living, "Creatures and characters"},
+-    {reliefclass::Group::Other, "Other"},
++    {reliefclass::Group::Ground, "地面"},
++    {reliefclass::Group::Buildings, "建筑"},
++    {reliefclass::Group::Nature, "自然"},
++    {reliefclass::Group::Living, "生物与角色"},
++    {reliefclass::Group::Other, "其他"},
+ };
+ 
+ bool ReliefShareSlider(const char* label, float& share, const char* help)
+@@ -550,10 +466,10 @@ bool ReliefShareSlider(const char* label, float& share, const char* help)
+ 
+ bool DrawReliefByType(Config& c)
+ {
+-    if (!ImGui::TreeNode("Relief by texture type"))
++    if (!ImGui::TreeNode("按纹理类型的浮雕"))
+         return false;
+-    ImGui::TextDisabled("Each type's share of Depth; 0 = flat, 1 = the full depth.");
+-    ImGui::TextDisabled("For now only the terrain has relief: the ground's types.");
++    ImGui::TextDisabled("各类型占 深度 的比例；0 = 平坦，1 = 完整深度。");
++    ImGui::TextDisabled("目前只有地形有浮雕：即地面类纹理。");
+     bool changed = false;
+     for (const ReliefTypeGroup& g : kReliefTypeGroups)
+     {
+@@ -576,120 +492,102 @@ bool DrawReliefByType(Config& c)
+ 
+ bool DrawRelief(Config& c)
+ {
+-    const Section section("Ground relief");
++    const Section section("地面浮雕");
+     if (!section)
+         return false;
+-    bool changed = Toggle("Relief", c.relief,
+-                          "Paved roads, tiles, stones and rock on the ground get depth: they shift with the view "
+-                          "(parallax occlusion), catch the light on their sunlit side and shade themselves. Needs "
+-                          "reliefdata.bin and exterior shadows 3-5 (extShadowQuality)");
+-    changed |= Toggle("On models", c.reliefModels,
+-                      "Trees, creatures, characters, armour and props get relief too. Their height maps are made "
+-                      "while you play, on a thread of their own, the first time each texture is drawn");
+-    changed |= Slider("Depth", c.reliefDepth, 0.0f, 0.75f, "%.3f yd",
+-                      "How deep the relief is at its deepest, for stone and paving; each texture type gets its share "
+-                      "of it (Relief by texture type)");
+-    changed |= Slider("Light", c.reliefLight, 0.0f, 2.0f, "%.2f",
+-                      "How strongly the relief shapes the light (its sunlit and shaded sides). 0 = depth only");
+-    changed |= Slider("Self shadows", c.reliefShadows, 0.0f, 1.0f, "%.2f",
+-                      "How dark the shadows are that stones and ridges cast onto their own texture");
+-    changed |= Slider("Distance", c.reliefDistance, 5.0f, 1500.0f, "%.0f yd",
+-                      "Relief is drawn up to this distance and fades out over its last quarter",
++    bool changed = Toggle("浮雕", c.relief,
++                          "地面上的铺装道路、地砖、石块和岩石获得深度：它们随视角偏移（视差遮蔽）、迎光面受光并自阴影。需要 reliefdata.bin 且外部阴影等级 3-5（extShadowQuality）");
++    changed |= Toggle("应用于模型", c.reliefModels,
++                      "树木、生物、角色、护甲和道具也有浮雕。其高度图会在游戏过程中由独立线程逐纹理生成，每种纹理首次绘制时开始制作");
++    changed |= Slider("深度", c.reliefDepth, 0.0f, 0.75f, "%.3f yd",
++                      "浮雕在最深处（石材与铺装）的深度；每种纹理类型按比例分得（按纹理类型的浮雕）");
++    changed |= Slider("光照", c.reliefLight, 0.0f, 2.0f, "%.2f",
++                      "浮雕对光照的塑造强度（迎光面与背光面）。0 = 仅深度");
++    changed |= Slider("自阴影", c.reliefShadows, 0.0f, 1.0f, "%.2f",
++                      "石块与凸起投在自身纹理上的阴影深度");
++    changed |= Slider("距离", c.reliefDistance, 5.0f, 1500.0f, "%.0f yd",
++                      "浮雕绘制到该距离为止，并在最后四分之一内淡出",
+                       ImGuiSliderFlags_Logarithmic);
+     changed |= DrawReliefByType(c);
+-    ImGui::TextDisabled("%s switches it on or off and saves that.", HotkeyName(c.reliefKey).c_str());
++    ImGui::TextDisabled("%s 可切换开关并自动保存。", HotkeyName(c.reliefKey).c_str());
+     return changed;
+ }
+ 
+ bool DrawWater(Config& c)
+ {
+-    const Section section("Water");
++    const Section section("水体");
+     if (!section)
+         return false;
+-    bool changed = Slider("Reflections", c.waterReflect, 0.0f, 2.0f, "%.2f",
+-                          "Water mirrors the sky, shores, trees and buildings on screen; strong when you look across "
+-                          "the water, weak when you look down into it. 0 = off");
+-    changed |= Slider("Glitter", c.waterGlitter, 0.0f, 4.0f, "%.2f",
+-                      "Sparkling path of the sun, and of the moon at night, on the waves; less under clouds and "
+-                      "none in the ghost world. 0 = off");
+-    changed |= Slider("Clarity", c.waterClarity, 0.0f, 1.0f, "%.2f",
+-                      "See the bottom through shallow water, and a deeper teal where the water gets deep. "
+-                      "0 = the game's own water colour");
+-    changed |= Slider("Waves", c.waterWaves, 0.0f, 2.0f, "%.2f",
+-                      "Small waves that break up the reflections and the glitter; higher in rain, snow or sand. "
+-                      "0 = a still mirror");
+-    changed |= Slider("Rain rings", c.waterRain, 0.0f, 2.0f, "%.2f",
+-                      "How strongly raindrops ring out on the water while it rains; how many follows the rain. "
+-                      "None in snow or sand. Far away they roughen the water instead. 0 = off");
+-    changed |= Toggle("Remember what was seen", c.waterMemory,
+-                      "Reflections of what left the screen come from a panorama of everything seen from here, so "
+-                      "turning the camera does not make them pop or vanish. Off = only what is on screen");
+-    ImGui::TextDisabled("Needs \"Water writes depth\". Lava and slime stay as the game draws them.");
++    bool changed = Slider("反射", c.waterReflect, 0.0f, 2.0f, "%.2f",
++                          "水面映出屏幕内的天空、岸边、树木与建筑；横看水面时强，俯视水底时弱。0 = 关闭");
++    changed |= Slider("波光", c.waterGlitter, 0.0f, 4.0f, "%.2f",
++                      "太阳（夜晚为月亮）在波浪上形成的闪耀光路；云下减弱，灵魂世界不生效。0 = 关闭");
++    changed |= Slider("清澈度", c.waterClarity, 0.0f, 1.0f, "%.2f",
++                      "浅水可看清水底，深水处呈更深的青绿色。0 = 游戏原本的水色");
++    changed |= Slider("波浪", c.waterWaves, 0.0f, 2.0f, "%.2f",
++                      "打碎反射与波光的细浪；雨、雪、沙尘天气更强。0 = 平静如镜");
++    changed |= Slider("雨滴涟漪", c.waterRain, 0.0f, 2.0f, "%.2f",
++                      "下雨时雨滴在水面激起涟漪的强度；数量随雨势而定。雪与沙尘中不出现。远处则表现为水面变粗糙。0 = 关闭");
++    changed |= Toggle("记住已见画面", c.waterMemory,
++                      "离开屏幕的景物的反射来自从当前位置看出去的全景记忆，因此转动镜头不会让反射突然出现或消失。关 = 只反映屏幕内景物");
++    ImGui::TextDisabled("需要开启\"水体写入深度\"。岩浆与淤泥保持游戏原样绘制。");
+     return changed;
+ }
+ 
+ bool DrawWetSurfaces(Config& c)
+ {
+-    const Section section("Wet and shiny surfaces");
++    const Section section("湿润光滑表面");
+     if (!section)
+         return false;
+-    bool changed = Slider("Sheen", c.surfaceSheen, 0.0f, 2.0f, "%.2f",
+-                          "Stone, cobbles, rock, ice and other smooth surfaces catch the sun, the moon and the lamps "
+-                          "when you look along them toward the light, most of all under a low sun; snow sparkles; "
+-                          "grass, dirt and sand stay matt. 0 = off");
+-    changed |= Slider("Wet in rain", c.wetSurfaces, 0.0f, 2.0f, "%.2f",
+-                      "Rain wets what stands under the open sky within about a minute, each ground as its material "
+-                      "takes water: stone gets a glossy film at once, soil and sand darken first, grass beads into "
+-                      "droplets that glint but never mirror, snow does not darken. It dries over minutes once the "
+-                      "rain stops, slower at night. Nothing under roofs. 0 = never wet");
+-    changed |= Slider("Puddles", c.puddles, 0.0f, 2.0f, "%.2f",
+-                      "How much of the flat open ground pools into puddles in steady rain: still mirrors that fill "
+-                      "over a minute or two and outlast the wet ground. Never on grass or snow. 0 = no puddles");
+-    changed |= Toggle("Ground materials from textures", c.terrainMaterials,
+-                      "Tell the ground's material from its texture (materialdata.bin): grass, soil, stone, sand, "
+-                      "snow, ice, wood or lava. Off = judge every surface by its colour. Needs extShadowQuality 3+");
+-    ImGui::TextDisabled("None in the ghost world or indoors; needs ColorSpace=1.");
++    bool changed = Slider("光泽", c.surfaceSheen, 0.0f, 2.0f, "%.2f",
++                          "沿着光线方向看时，石材、鹅卵石、岩石、冰面等光滑表面会映出日月与灯光，低角度太阳下最明显；积雪闪烁；草地、泥土与沙地保持哑光。0 = 关闭");
++    changed |= Slider("雨中打湿", c.wetSurfaces, 0.0f, 2.0f, "%.2f",
++                      "雨水会在大约一分钟内打湿露天的一切，速度取决于材质吸水特性：石材立刻形成水膜，泥土与沙地先变深，草地结成水珠闪亮但不形成镜面，积雪不变深。雨停后数分钟内变干，夜晚更慢。屋檐下不湿。0 = 永不打湿");
++    changed |= Slider("水洼", c.puddles, 0.0f, 2.0f, "%.2f",
++                      "持续降雨时平坦露天地面形成水洼的比例：静止的镜面，一两分钟内积满并比湿地面存留更久。草地与积雪上不出现。0 = 无水洼");
++    changed |= Toggle("根据纹理识别地面材质", c.terrainMaterials,
++                      "由纹理判断地面材质（materialdata.bin）：草地、泥土、石材、沙地、积雪、冰、木头或岩浆。关 = 一律按颜色判断。需要 extShadowQuality 3 及以上");
++    ImGui::TextDisabled("灵魂世界与室内不生效；需要 ColorSpace=1。");
+     return changed;
+ }
+ 
+ bool DrawViewDistance(Config& c)
+ {
+     bool lifted = c.farClipMax > kFarClipMaxKeepsClientCap;
+-    bool changed = Toggle("Lift the continent view distance", lifted,
+-                          "The client caps the continents at 791 yd; the engine allows 1583. Costs about four times "
+-                          "the loaded terrain. Turning it on when it was off at start-up needs a client restart");
++    bool changed = Toggle("解除大陆视距上限", lifted,
++                          "客户端把大陆视距限制在 791 码，引擎可到 1583 码。会多加载约四倍的地形。若启动时是关闭状态，开启后需要重启客户端");
+     if (changed)
+         c.farClipMax = lifted ? kEngineFarClipMax : kFarClipMaxKeepsClientCap;
+     if (lifted)
+-        changed |= Slider("View distance", c.farClipMax, std::ceil(kEngineFarClipMin), kEngineFarClipMax, "%.0f yd",
+-                          "Continent view distance, within the client's own farclip setting",
++        changed |= Slider("视距", c.farClipMax, std::ceil(kEngineFarClipMin), kEngineFarClipMax, "%.0f yd",
++                          "大陆视距，受客户端自身 farclip 设置限制",
+                           ImGuiSliderFlags_AlwaysClamp);
+-    ImGui::TextDisabled("Applies at the next farclip change, map load or zone change.");
++    ImGui::TextDisabled("在下一次 farclip 变更、地图加载或区域切换时生效。");
+     return changed;
+ }
+ 
+ bool DrawWorld(Config& c)
+ {
+-    const Section section("World");
++    const Section section("世界");
+     if (!section)
+         return false;
+-    bool changed = Toggle("Fog under water", c.underwater, "Keep the effect while the camera is under water");
+-    changed |= Toggle("Water writes depth", c.liquidDepth,
+-                      "Let water surfaces write depth so water is fogged by its own distance");
++    bool changed = Toggle("水下雾", c.underwater, "镜头在水下时仍保留效果");
++    changed |= Toggle("水体写入深度", c.liquidDepth,
++                      "允许水面写入深度，使水体按自身距离被雾化");
+     changed |= DrawViewDistance(c);
+     return changed;
+ }
+ 
+ bool DrawDebug(Config& c)
+ {
+-    const Section section("Debug");
++    const Section section("调试");
+     if (!section)
+         return false;
+-    bool changed = Choice("View", c.debugView, 0, kDebugViewNames, "Show one input of the fog instead of the scene");
+-    changed |= Toggle("Sun marker", c.sunMarker, "Red marker where the sun direction projects on screen");
+-    changed |= Toggle("Client shadow maps", c.clientShadowMaps,
+-                      "Find the client's own sun shadow maps each frame and describe them in CoAVolFog.log");
+-    changed |= Choice("Log level", c.logLevel, 0, kLogLevelNames, "Detail written to CoAVolFog.log");
++    bool changed = Choice("视图", c.debugView, 0, kDebugViewNames, "用雾的某一输入替代场景显示");
++    changed |= Toggle("太阳标记", c.sunMarker, "在太阳方向投影到屏幕的位置显示红色标记");
++    changed |= Toggle("客户端阴影贴图", c.clientShadowMaps,
++                      "每帧查找客户端自身的太阳阴影贴图，并把信息写入 CoAVolFog.log");
++    changed |= Choice("日志级别", c.logLevel, 0, kLogLevelNames, "写入 CoAVolFog.log 的详细程度");
+     return changed;
+ }
+ }
+@@ -717,7 +615,7 @@ void SettingsPanel::Draw(ConfigStore& store, const FogFrameStatus& status, bool&
+     const float width = kPanelWidthInLines * line;
+     ImGui::SetNextWindowPos(ImVec2(kPanelMarginInLines * line, kPanelMarginInLines * line), ImGuiCond_FirstUseEver);
+     ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, FLT_MAX));
+-    if (!ImGui::Begin("CoAVolFog", &open,
++    if (!ImGui::Begin("CoAVolFog 设置", &open,
+                       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                           ImGuiWindowFlags_NoNavInputs))
+     {
+@@ -726,10 +624,10 @@ void SettingsPanel::Draw(ConfigStore& store, const FogFrameStatus& status, bool&
+     }
+     DrawStatus(status);
+     if (store.PlainGame())
+-        ImGui::TextColored(kSkippedColour, "The plain game is shown; %s brings the mod back.",
++        ImGui::TextColored(kSkippedColour, "当前显示原版画面；按 %s 恢复模组。",
+                            HotkeyName(store.Global().toggleKey).c_str());
+     if (!LookLayerEmpty(store.Layer()))
+-        ImGui::TextColored(kSkippedColour, "Region settings change the look here; this window edits the global ones.");
++        ImGui::TextColored(kSkippedColour, "此处的外观由区域设置改变；本窗口编辑的是全局设置。");
+     Config edited = store.Global();
+     bool changed = DrawQuality(edited);
+     changed |= DrawDensity(edited);
+@@ -749,8 +647,8 @@ void SettingsPanel::Draw(ConfigStore& store, const FogFrameStatus& status, bool&
+     if (changed)
+         store.Apply(edited);
+     ImGui::Separator();
+-    ImGui::TextDisabled("%s saves a spot to CoAVolFog-spots.txt.", HotkeyName(store.Global().spotKey).c_str());
+-    ImGui::TextDisabled("%s switches the whole mod off and on, to compare with the plain game.",
++    ImGui::TextDisabled("%s 将当前位置保存到 CoAVolFog-spots.txt。", HotkeyName(store.Global().spotKey).c_str());
++    ImGui::TextDisabled("%s 开关整个模组，可与原版画面对比。",
+                         HotkeyName(store.Global().toggleKey).c_str());
+     DrawSaveRow(store);
+     ImGui::End();
+@@ -760,20 +658,20 @@ void SettingsPanel::DrawSaveRow(ConfigStore& store)
+ {
+     const bool unsaved = store.HasUnsavedChanges();
+     ImGui::BeginDisabled(!unsaved);
+-    if (ImGui::Button("Save"))
++    if (ImGui::Button("保存"))
+         m_saveFailed = !store.Save();
+-    ImGui::SetItemTooltip("Write the changed settings to CoAVolFog.ini");
++    ImGui::SetItemTooltip("将修改写入 CoAVolFog.ini");
+     ImGui::SameLine();
+-    if (ImGui::Button("Revert"))
++    if (ImGui::Button("还原"))
+     {
+         store.Revert();
+         m_saveFailed = false;
+     }
+-    ImGui::SetItemTooltip("Go back to the settings in CoAVolFog.ini");
++    ImGui::SetItemTooltip("恢复为 CoAVolFog.ini 中的设置");
+     ImGui::EndDisabled();
+     ImGui::SameLine();
+     if (m_saveFailed)
+-        ImGui::TextColored(kErrorColour, "Could not write CoAVolFog.ini");
++        ImGui::TextColored(kErrorColour, "无法写入 CoAVolFog.ini");
+     else
+-        ImGui::TextDisabled("%s", unsaved ? "Unsaved changes" : "Matches CoAVolFog.ini");
++        ImGui::TextDisabled("%s", unsaved ? "有未保存的修改" : "与 CoAVolFog.ini 一致");
+ }
+diff --git a/engine/src/spots.cpp b/engine/src/spots.cpp
+index 45f81f9..936ee90 100644
+--- a/engine/src/spots.cpp
++++ b/engine/src/spots.cpp
+@@ -173,7 +173,7 @@ bool SaveSpotIfArmed(const FrameInputs& in, const Config& cfg)
+     g_toastSince = GetTickCount64();
+     if (g_directory.empty())
+     {
+-        g_toast = "The spot could not be saved: no folder for it";
++        g_toast = "无法保存该取景点：找不到存放文件夹";
+         VF_LOG_ERROR("spot: no folder to save it in");
+         return false;
+     }
+@@ -186,11 +186,11 @@ bool SaveSpotIfArmed(const FrameInputs& in, const Config& cfg)
+         WriteText(spotsFile, SpotRecord(number, LocalTimeText(), in, settingsSaved ? settingsFile : "not saved"), true);
+     if (!recordSaved)
+     {
+-        g_toast = "The spot could not be saved; see CoAVolFog.log";
++        g_toast = "无法保存该取景点；详情见 CoAVolFog.log";
+         VF_LOG_ERROR("spot %d could not be written to %s (error %lu)", number, spotsFile.c_str(), GetLastError());
+         return false;
+     }
+-    g_toast = Format("Spot %d saved: %s, %s %.1f", number, SpotGameTime(in.dayFraction).c_str(),
++    g_toast = Format("已保存取景点 %d：%s，%s %.1f", number, SpotGameTime(in.dayFraction).c_str(),
+                      SpotWeatherName(in.weather), in.weatherIntensity);
+     const SpotView v = SpotViewOf(in);
+     VF_LOG_INFO("spot %d saved to %s: map %d, camera (%s) yaw %.3f pitch %.1f distance %.1f, game time %s, %s %.2f%s",

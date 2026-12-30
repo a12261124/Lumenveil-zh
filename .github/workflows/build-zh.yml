@@ -1,0 +1,54 @@
+name: build-zh
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout upstream Lumenveil
+        uses: actions/checkout@v4
+        with:
+          repository: lumenveil/Lumenveil
+          ref: 8e9a74ee2001390ec413097fa88ecff13832f391
+          path: src
+
+      - name: Apply Chinese patch (LF checkout)
+        shell: bash
+        run: |
+          cd src
+          git config core.autocrlf false
+          git config core.eol lf
+          git checkout-index -f -a
+          git apply --verbose --whitespace=nowarn ../zh.patch
+
+      - name: Build, test without a GPU, pack
+        shell: powershell
+        run: .\src\scripts\Build-Release.ps1 -CpuTestsOnly
+
+      - name: Comment check
+        shell: pwsh
+        run: python src\engine\tools\check_comments.py
+
+      - name: Rename zip with zh suffix
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem src\dist\Lumenveil-*.zip | Select-Object -First 1
+          Rename-Item $zip.FullName ($zip.BaseName + '-zh.zip')
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumenveil-zh
+          path: |
+            src/dist/*.zip
+            src/dist/SHA256SUMS.txt
+          if-no-files-found: error
