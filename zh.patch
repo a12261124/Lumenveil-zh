@@ -19,6 +19,64 @@ index 5b5880a..469b81e 100644
  target_compile_definitions(vfog_harness PRIVATE VF_VERSION_TEXT="${VF_VERSION}"
      $<$<BOOL:${VF_SYSTEM_CLIPBOARD}>:VF_SYSTEM_CLIPBOARD>)
  target_link_libraries(vfog_harness PRIVATE CoAVolFog user32 ole32 windowscodecs)
+diff --git a/engine/CoAVolFog.ini b/engine/CoAVolFog.ini
+index 8e02df4..0371375 100644
+--- a/engine/CoAVolFog.ini
++++ b/engine/CoAVolFog.ini
+@@ -353,37 +353,37 @@ ReliefDistance=40
+ ; Relief by texture type: each type's share of the relief depth (0-3; 0 = flat, 1 = the full depth). A texture that
+ ; is smooth in itself, such as plain snow or a solid colour, gets less whatever its type. The ground, buildings and,
+ ; with ReliefModels=1, models have relief
+-; Roads, paving, cobbles and paved floors, outdoors and in buildings
++; 道路、铺装、鹅卵石与铺砌地面，室内外均有
+ ReliefRoads=1
+-; Rock, cliffs, gravel, boulders and caves
++; 岩石、悬崖、砾石、巨石与洞穴
+ ReliefRock=1
+-; Dirt, mud, soil, ash, and ground of no other type
++; 泥土、淤泥、土壤、灰烬及其他未分类地面
+ ReliefDirt=0.6
+-; Sand, dunes and beaches
++; 沙地、沙丘与海滩
+ ReliefSand=0.3
+-; Snow and ice
++; 积雪与冰面
+ ReliefSnow=0.3
+-; Grass, moss, fallen leaves and crops on the ground
++; 草地、苔藓、落叶与地面的作物
+ ReliefGrass=0.4
+-; Walls of stone, brick and plaster, trim, pillars, ceilings and window frames
++; 石、砖与灰泥墙面，以及饰线、柱子、天花板和窗框
+ ReliefWalls=0.7
+-; Roofs: shingles, tiles and thatch
++; 屋顶：木瓦、瓦片与茅草
+ ReliefRoofs=0.7
+-; Planks, beams, wooden walls and floors, fences, crates and barrels
++; 木板、横梁、木墙与木地板、栅栏、木箱与木桶
+ ReliefWood=0.5
+-; Metal and iron, chains, pipes and machines
++; 金属与铁、锁链、管道与机械
+ ReliefMetal=0.3
+-; Tree trunks, branches, roots and logs
++; 树干、树枝、树根与原木
+ ReliefBark=0.6
+-; Leaves, bushes, plants and flowers on models
++; 模型上的树叶、灌木、植物与花朵
+ ReliefLeaves=0.2
+-; Creatures: fur, hide and scales
++; 生物：毛皮、皮革与鳞片
+ ReliefCreatures=0.15
+-; Characters and the armour they wear on their body
++; 角色及其身上穿戴的护甲
+ ReliefCharacters=0.1
+-; Helmets, shoulders, weapons and shields
++; 头盔、护肩、武器与盾牌
+ ReliefArmour=0.1
+-; Props: cloth, banners, lamps, signs and everything else
++; 道具：布料、旗帜、灯具、招牌及其他一切
+ ReliefProps=0.4
+ ReliefKey=Ctrl+F4
+ ; Region key: opens the region panel, where the settings above can be set per zone, time of day and weather
 diff --git a/engine/src/overlay.cpp b/engine/src/overlay.cpp
 index d739c5a..abba043 100644
 --- a/engine/src/overlay.cpp
@@ -1450,3 +1508,74 @@ index 45f81f9..936ee90 100644
                       SpotWeatherName(in.weather), in.weatherIntensity);
      const SpotView v = SpotViewOf(in);
      VF_LOG_INFO("spot %d saved to %s: map %d, camera (%s) yaw %.3f pitch %.1f distance %.1f, game time %s, %s %.2f%s",
+diff --git a/engine/tests/harness.cpp b/engine/tests/harness.cpp
+index 142f6a6..dd052b5 100644
+--- a/engine/tests/harness.cpp
++++ b/engine/tests/harness.cpp
+@@ -10236,7 +10236,7 @@ void CheckSpots(const std::wstring& outDir, const std::wstring& shippedIni)
+     std::printf("     not armed: nothing written %s; armed %s, saved %s, message \"%s\", once only %s; second save %s\n",
+                 idle ? "yes" : "no", armed ? "yes" : "no", firstSaved ? "yes" : "no", toast.c_str(),
+                 disarmed ? "yes" : "no", secondSaved ? "yes" : "no");
+-    Check(idle && armed && firstSaved && showing && toast == "Spot 1 saved: 19:41, rain 0.6" && disarmed && secondSaved &&
++    Check(idle && armed && firstSaved && showing && toast == "已保存取景点 1：19:41，rain 0.6" && disarmed && secondSaved &&
+               Contains(spots, "[spot 1]\r\n") && Contains(spots, "[spot 2]\r\n") &&
+               Contains(spots, "settings = CoAVolFog-spots\\spot-002.ini\r\n") && SameLiveSettings(saved.Get(), look),
+           "spots: the key arms one save; the next world frame writes spot 1, then spot 2, each with its settings "
+diff --git a/package/CoAVolFog.ini b/package/CoAVolFog.ini
+index cbf5199..907f055 100644
+--- a/package/CoAVolFog.ini
++++ b/package/CoAVolFog.ini
+@@ -353,37 +353,37 @@ ReliefDistance=161
+ ; Relief by texture type: each type's share of the relief depth (0-3; 0 = flat, 1 = the full depth). A texture that
+ ; is smooth in itself, such as plain snow or a solid colour, gets less whatever its type. The ground, buildings and,
+ ; with ReliefModels=1, models have relief
+-; Roads, paving, cobbles and paved floors, outdoors and in buildings
++; 道路、铺装、鹅卵石与铺砌地面，室内外均有
+ ReliefRoads=0.4
+-; Rock, cliffs, gravel, boulders and caves
++; 岩石、悬崖、砾石、巨石与洞穴
+ ReliefRock=0.4
+-; Dirt, mud, soil, ash, and ground of no other type
++; 泥土、淤泥、土壤、灰烬及其他未分类地面
+ ReliefDirt=1.1
+-; Sand, dunes and beaches
++; 沙地、沙丘与海滩
+ ReliefSand=0.2
+-; Snow and ice
++; 积雪与冰面
+ ReliefSnow=0.2
+-; Grass, moss, fallen leaves and crops on the ground
++; 草地、苔藓、落叶与地面的作物
+ ReliefGrass=0.4
+-; Walls of stone, brick and plaster, trim, pillars, ceilings and window frames
++; 石、砖与灰泥墙面，以及饰线、柱子、天花板和窗框
+ ReliefWalls=0.7
+-; Roofs: shingles, tiles and thatch
++; 屋顶：木瓦、瓦片与茅草
+ ReliefRoofs=0.7
+-; Planks, beams, wooden walls and floors, fences, crates and barrels
++; 木板、横梁、木墙与木地板、栅栏、木箱与木桶
+ ReliefWood=0.5
+-; Metal and iron, chains, pipes and machines
++; 金属与铁、锁链、管道与机械
+ ReliefMetal=0.3
+-; Tree trunks, branches, roots and logs
++; 树干、树枝、树根与原木
+ ReliefBark=0.6
+-; Leaves, bushes, plants and flowers on models
++; 模型上的树叶、灌木、植物与花朵
+ ReliefLeaves=0.2
+-; Creatures: fur, hide and scales
++; 生物：毛皮、皮革与鳞片
+ ReliefCreatures=0.15
+-; Characters and the armour they wear on their body
++; 角色及其身上穿戴的护甲
+ ReliefCharacters=0.1
+-; Helmets, shoulders, weapons and shields
++; 头盔、护肩、武器与盾牌
+ ReliefArmour=0.1
+-; Props: cloth, banners, lamps, signs and everything else
++; 道具：布料、旗帜、灯具、招牌及其他一切
+ ReliefProps=0.4
+ ReliefKey=Ctrl+F4
+ ; Region key: opens the region panel, where the settings above can be set per zone, time of day and weather
